@@ -418,3 +418,25 @@ export interface DeepWorkSession {
   startedAt: string;
   endedAt: string;
 }
+
+export interface UserProfile {
+  uid: string;
+  firstName: string;
+  email: string;
+  password?: string;
+  createdAt: any;
+  updatedAt: any;
+  isDeleted: boolean;
+  isActive: boolean;
+  deletedAt?: any;
+  reactivationRequested?: boolean;
+  reactivationRequestedAt?: any;
+}
+
+export interface PasswordResetEntry {
+  email: string;
+  otp: string;
+  expiresAt: number;
+  used: boolean;
+  createdAt: any;
+}

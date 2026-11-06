@@ -1,6 +1,6 @@
 export { generateResponse, getAutoMessage } from "./aiEngine";
 export { getUserContext, type UserContext } from "./contextBuilder";
-export * from "./database";
+
 export * from "./dateUtils";
 export { buildDietInsights } from "./dietInsights";
 export { computeEnergyScore } from "./energyScore";

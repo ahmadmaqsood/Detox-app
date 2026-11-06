@@ -11,9 +11,7 @@ import {
 import { subscribeAuth } from "@/lib/firebase";
 
 type AuthContextValue = {
-  /** Firebase user, or null when signed out. */
   user: User | null;
-  /** First auth state event has been received (persistence restored or confirmed guest). */
   ready: boolean;
 };
 

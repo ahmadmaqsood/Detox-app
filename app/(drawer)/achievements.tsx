@@ -103,8 +103,7 @@ export default function AchievementsScreen() {
           {!loading && defs.length === 0 ? (
             <Card style={{ padding: spacing.xl, backgroundColor: t.card }}>
               <Body variant="body" color={t.textSecondary}>
-                No achievement catalog in Firestore yet. Run the one-time seed script (or ask an admin to seed
-                the achievement_defs collection for your account).
+                No achievements available.
               </Body>
             </Card>
           ) : null}

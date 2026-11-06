@@ -47,7 +47,7 @@ export async function getTodaySteps(date?: string): Promise<number> {
 /** Save steps count for a specific date and sync to Firestore */
 export async function saveDailySteps(steps: number, date?: string): Promise<void> {
   const day = date ?? todayISO();
-  const sanitized = Math.max(0, steps);
+  const sanitized = Math.max(0, Math.floor(Number(steps) || 0));
   try {
     await AsyncStorage.setItem(`${STEPS_KEY_PREFIX}${day}`, String(sanitized));
     await saveMetrics({ steps: sanitized, date: day }).catch(() => {});

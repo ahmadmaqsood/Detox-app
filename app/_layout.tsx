@@ -38,7 +38,7 @@ export const unstable_settings = {
   initialRouteName: "index",
 };
 
-SplashScreen.preventAutoHideAsync();
+SplashScreen.preventAutoHideAsync().catch(() => { });
 
 export default function RootLayout() {
   const [loaded, error] = useFonts({
@@ -46,16 +46,12 @@ export default function RootLayout() {
   });
 
   useEffect(() => {
-    if (error) throw error;
-  }, [error]);
-
-  useEffect(() => {
-    if (loaded) {
-      SplashScreen.hideAsync();
+    if (loaded || error) {
+      SplashScreen.hideAsync().catch(() => { });
     }
-  }, [loaded]);
+  }, [loaded, error]);
 
-  if (!loaded) {
+  if (!loaded && !error) {
     return null;
   }
 
@@ -90,6 +86,14 @@ function RootLayoutNavInner() {
     let cancelled = false;
     void (async () => {
       try {
+        const { getUserProfile } = await import("@/lib/firestoreDatabase");
+        const { signOutUser } = await import("@/lib/firebase");
+        const profile = await getUserProfile(user.uid);
+        if (profile && (profile.isDeleted === true || profile.isActive === false)) {
+          await signOutUser();
+          router.replace("/login");
+          return;
+        }
         await syncOnboardingFromLocalToFirestore();
         await initDB();
       } catch (e) {
@@ -99,7 +103,7 @@ function RootLayoutNavInner() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [authReady, user, router]);
 
   const navigationTheme = useMemo(() => {
     const base = scheme === "light" ? DefaultTheme : DarkTheme;
@@ -146,90 +150,79 @@ function RootLayoutNavInner() {
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (next: AppStateStatus) => {
-      const prev = appStateRef.current;
       appStateRef.current = next;
-      const cameToForeground =
-        /inactive|background/.test(prev) && next === "active";
 
       if (next === "active") {
-        // Only show onboarding when returning from background — not when navigating
-        // onboarding → login (avoids sending users back to slide 1).
-        if (
-          cameToForeground &&
-          !(pathname?.startsWith("/onboarding") ?? false)
-        ) {
-          router.replace("/onboarding");
-        }
         if (user) {
-          void recordLastActiveNow().catch(() => {});
+          void recordLastActiveNow().catch(() => { });
           import("@/lib/pedometerService")
             .then((m) => m.syncPedometerSensorSteps())
-            .catch(() => {});
+            .catch(() => { });
         }
       }
     });
     return () => sub.remove();
-  }, [pathname, router, user]);
+  }, [user]);
 
   return (
     <ThemeProvider value={navigationTheme}>
       <HardModeProvider>
-      <ModeProvider>
-        <DetoxProvider>
-          <FocusProvider>
-            <Stack
-              screenOptions={{
-                headerStyle: { backgroundColor: t.background },
-                headerTintColor: t.textPrimary,
-                headerShadowVisible: false,
-                contentStyle: { backgroundColor: t.background },
-                animation: "fade_from_bottom",
-                animationDuration: 250,
-              }}
-            >
-              <Stack.Screen
-                name="(drawer)"
-                options={{ headerShown: false, animation: "fade" }}
-              />
-              <Stack.Screen
-                name="onboarding"
-                options={{ headerShown: false, animation: "fade" }}
-              />
-              <Stack.Screen
-                name="(auth)"
-                options={{ headerShown: false, animation: "fade" }}
-              />
-              <Stack.Screen
-                name="addHabit"
-                options={{
-                  title: "Add Habit",
-                  presentation: "modal",
-                  animation: "slide_from_bottom",
-                  animationDuration: 300,
+        <ModeProvider>
+          <DetoxProvider>
+            <FocusProvider>
+              <Stack
+                screenOptions={{
+                  headerStyle: { backgroundColor: t.background },
+                  headerTintColor: t.textPrimary,
+                  headerShadowVisible: false,
+                  contentStyle: { backgroundColor: t.background },
+                  animation: "fade_from_bottom",
+                  animationDuration: 250,
                 }}
-              />
-              <Stack.Screen
-                name="habitDetail"
-                options={{
-                  title: "Habit Detail",
-                  animation: "ios_from_right",
-                  animationDuration: 300,
-                }}
-              />
-              <Stack.Screen
-                name="relapseLog"
-                options={{
-                  title: "Log relapse",
-                  presentation: "modal",
-                  animation: "slide_from_bottom",
-                  animationDuration: 300,
-                }}
-              />
-            </Stack>
-            <StatusBar style={scheme === "dark" ? "light" : "dark"} />
-          </FocusProvider>
-        </DetoxProvider>
-      </ModeProvider>
+              >
+                <Stack.Screen
+                  name="(drawer)"
+                  options={{ headerShown: false, animation: "fade" }}
+                />
+                <Stack.Screen
+                  name="onboarding"
+                  options={{ headerShown: false, animation: "fade" }}
+                />
+                <Stack.Screen
+                  name="(auth)"
+                  options={{ headerShown: false, animation: "fade" }}
+                />
+                <Stack.Screen
+                  name="addHabit"
+                  options={{
+                    headerShown: false,
+                    presentation: "modal",
+                    animation: "slide_from_bottom",
+                    animationDuration: 300,
+                  }}
+                />
+                <Stack.Screen
+                  name="habitDetail"
+                  options={{
+                    title: "Habit Detail",
+                    animation: "ios_from_right",
+                    animationDuration: 300,
+                  }}
+                />
+                <Stack.Screen
+                  name="relapseLog"
+                  options={{
+                    title: "Log relapse",
+                    presentation: "modal",
+                    animation: "slide_from_bottom",
+                    animationDuration: 300,
+                  }}
+                />
+              </Stack>
+              <StatusBar style={scheme === "dark" ? "light" : "dark"} />
+            </FocusProvider>
+          </DetoxProvider>
+        </ModeProvider>
       </HardModeProvider>
     </ThemeProvider>
   );

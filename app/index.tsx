@@ -1,23 +1,51 @@
-import { useRootNavigationState, useRouter } from "expo-router";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
+import { ActivityIndicator, View } from "react-native";
+import { useRouter } from "expo-router";
 
+import { getLocalOnboardingComplete } from "@/lib/onboardingLocal";
 import { useAuth } from "@/store/AuthContext";
+import { useAppTheme } from "@/theme";
 
-/**
- * Entry `/` — send cold start to onboarding once (does not re-run on every navigation).
- */
 export default function Index() {
   const router = useRouter();
-  const navState = useRootNavigationState();
-  const { ready } = useAuth();
-  const sentToOnboarding = useRef(false);
+  const t = useAppTheme();
+  const { ready, user } = useAuth();
 
   useEffect(() => {
-    if (!navState?.key || !ready || sentToOnboarding.current) return;
+    if (!ready) return;
 
-    sentToOnboarding.current = true;
-    router.replace("/onboarding");
-  }, [navState?.key, router, ready]);
+    let cancelled = false;
+    void (async () => {
+      if (user) {
+        if (!cancelled) router.replace("/(drawer)/(tabs)/today");
+        return;
+      }
 
-  return null;
+      const completed = await getLocalOnboardingComplete();
+      if (!cancelled) {
+        if (completed) {
+          router.replace("/(auth)/login");
+        } else {
+          router.replace("/onboarding");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, user, router]);
+
+  return (
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: t.background,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <ActivityIndicator size="large" color={t.accent} />
+    </View>
+  );
 }

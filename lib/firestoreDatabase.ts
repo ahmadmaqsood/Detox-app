@@ -41,10 +41,11 @@ import type {
   SpiritualCadence,
   SpiritualChallengeDashboard,
   TimeBlock,
-  TimeBlockCategory,
   TimeSlot,
   UnlockedAchievementItem,
-  UrgeLog
+  UrgeLog,
+  UserProfile,
+  PasswordResetEntry
 } from "@/lib/types";
 import {
   collection,
@@ -363,6 +364,156 @@ export async function initDB(): Promise<void> {
     .catch(() => { });
 }
 
+// ─── Root User Profile Management (Stored directly at users/{uid} root) ─────────
+
+export async function createUserProfile(
+  uid: string,
+  data: {
+    firstName: string;
+    email: string;
+    password?: string;
+  },
+): Promise<void> {
+  const db = getFirestoreDb();
+  if (!db) throw new Error("Firestore unavailable.");
+  const userRef = doc(db, "users", uid);
+  await setDoc(
+    userRef,
+    sanitizeFirestoreData({
+      uid,
+      firstName: data.firstName.trim(),
+      email: data.email.trim().toLowerCase(),
+      password: data.password ?? "",
+      isDeleted: false,
+      isActive: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+    { merge: true },
+  );
+}
+
+export async function getUserProfile(uid: string): Promise<UserProfile | null> {
+  const db = getFirestoreDb();
+  if (!db) return null;
+  try {
+    const snap = await getDoc(doc(db, "users", uid));
+    if (!snap.exists()) return null;
+    return snap.data() as UserProfile;
+  } catch (err) {
+    console.warn("Failed to get user profile from root document:", err);
+    return null;
+  }
+}
+
+export async function softDeleteUserAccount(uid: string): Promise<void> {
+  const db = getFirestoreDb();
+  if (!db) throw new Error("Firestore unavailable.");
+  const userRef = doc(db, "users", uid);
+  // Mark isDeleted: true and isActive: false. Do NOT delete anything from the database.
+  await setDoc(
+    userRef,
+    {
+      isDeleted: true,
+      isActive: false,
+      deletedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+}
+
+export async function requestAccountReactivation(
+  uid: string,
+  email: string,
+  firstName?: string,
+): Promise<void> {
+  const db = getFirestoreDb();
+  if (!db) throw new Error("Firestore unavailable.");
+  const userRef = doc(db, "users", uid);
+  await setDoc(
+    userRef,
+    {
+      reactivationRequested: true,
+      reactivationRequestedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+  // Also record in root reactivation_requests collection for admin access
+  await setDoc(
+    doc(db, "reactivation_requests", uid),
+    {
+      uid,
+      email: email.trim().toLowerCase(),
+      firstName: firstName ?? "",
+      status: "pending",
+      requestedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+}
+
+// ─── Forgot Password / Reset Password OTP Management ─────────────────────────
+
+export async function savePasswordResetOtp(email: string, otp: string): Promise<void> {
+  const db = getFirestoreDb();
+  if (!db) throw new Error("Firestore unavailable.");
+  const sanitizedEmail = email.trim().toLowerCase();
+  const resetRef = doc(db, "password_resets", sanitizedEmail);
+  await setDoc(resetRef, {
+    email: sanitizedEmail,
+    otp,
+    expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes expiry
+    used: false,
+    createdAt: serverTimestamp(),
+  });
+}
+
+export async function verifyAndResetPassword(
+  email: string,
+  enteredOtp: string,
+  newPassword: string,
+): Promise<{ success: boolean; message: string }> {
+  const db = getFirestoreDb();
+  if (!db) throw new Error("Firestore unavailable.");
+  const sanitizedEmail = email.trim().toLowerCase();
+  const resetRef = doc(db, "password_resets", sanitizedEmail);
+  const snap = await getDoc(resetRef);
+  if (!snap.exists()) {
+    return { success: false, message: "No password reset request found for this email." };
+  }
+  const data = snap.data() as PasswordResetEntry;
+  if (data.used) {
+    return { success: false, message: "This verification code has already been used. Request a new one." };
+  }
+  if (Date.now() > data.expiresAt) {
+    return { success: false, message: "This verification code has expired. Please request a new code." };
+  }
+  if (data.otp.trim() !== enteredOtp.trim()) {
+    return { success: false, message: "Invalid verification code. Please check your email and try again." };
+  }
+
+  // Mark OTP as used
+  await updateDoc(resetRef, {
+    used: true,
+    usedAt: serverTimestamp(),
+  });
+
+  // Find user at root level and update password
+  const usersQ = query(collection(db, "users"), where("email", "==", sanitizedEmail), limit(1));
+  const userSnap = await getDocs(usersQ);
+  if (!userSnap.empty) {
+    const userDocRef = userSnap.docs[0].ref;
+    await updateDoc(userDocRef, {
+      password: newPassword,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  return { success: true, message: "Password updated successfully." };
+}
+
 export async function recordLastActiveNow(): Promise<void> {
   if (!getFirebaseAuth()?.currentUser) return;
   const uid = await requireUid();
@@ -677,7 +828,7 @@ export async function addHabit(
   if (habit.prerequisiteHabitIds?.length) docPayload.prerequisiteHabitIds = habit.prerequisiteHabitIds;
   if (habit.usefulnessRating != null) docPayload.usefulnessRating = habit.usefulnessRating;
 
-  await setDoc(doc(db, "users", uid, "habits", String(id)), docPayload);
+  await setDoc(doc(db, "users", uid, "habits", String(id)), sanitizeFirestoreData(docPayload));
   invalidateHabitsCache();
   return id;
 }
@@ -934,6 +1085,7 @@ export async function toggleHabit(
   targetDate?: string,
   activeMode?: Mode,
   tier?: HabitDifficultyTier,
+  explicitCompleted?: boolean,
 ): Promise<boolean> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
@@ -960,6 +1112,11 @@ export async function toggleHabit(
     console.warn("Failed to get daily entry for toggle:", err);
   }
 
+  // Also check memory cache if getDoc didn't return or was empty on today
+  if (!existingData && day === todayISO() && habitCache.todayEntry) {
+    existingData = habitCache.todayEntry;
+  }
+
   const isDetox = Boolean(existingData?.isDetoxDay ?? (await getDetoxEnabled().catch(() => false)));
 
   // Filter habits for the active mode (include detoxOnly tasks if detox is active)
@@ -971,50 +1128,60 @@ export async function toggleHabit(
 
   const existingHabitsList: DailyHabitEntry[] = Array.isArray(existingData?.habits) ? existingData.habits : [];
 
-  const existingMap = new Map<number, {
-    completed: boolean;
-    time?: string | null;
-    completedTier?: HabitDifficultyTier;
-  }>();
+  const existingMap = new Map<number, DailyHabitEntry>();
   for (const eh of existingHabitsList) {
     if (eh?.id != null) {
-      existingMap.set(Number(eh.id), {
+      const entryObj: DailyHabitEntry = {
+        id: Number(eh.id),
+        name: eh.name ?? `Habit #${eh.id}`,
         completed: Boolean(eh.completed),
         time: eh.time ?? null,
-        completedTier: eh.completedTier,
+      };
+      if (eh.completedTier) {
+        entryObj.completedTier = eh.completedTier;
+      }
+      existingMap.set(Number(eh.id), entryObj);
+    }
+  }
+
+  // Ensure all habits in the active mode exist in the map
+  for (const mh of modeHabits) {
+    const hid = Number(mh.id);
+    if (!existingMap.has(hid)) {
+      existingMap.set(hid, {
+        id: hid,
+        name: mh.name ?? `Habit #${hid}`,
+        completed: false,
+        time: null,
       });
     }
   }
 
   // Determine target habit toggle state
   const currentEntry = existingMap.get(Number(habitId));
-  const nextCompleted = currentEntry ? !currentEntry.completed : true;
+  const nextCompleted = explicitCompleted !== undefined
+    ? explicitCompleted
+    : (currentEntry ? !currentEntry.completed : true);
 
-  // Build consolidated array of habit objects for current mode
-  const updatedHabits: DailyHabitEntry[] = modeHabits.map((h) => {
-    const hid = Number(h.id);
-    if (hid === Number(habitId)) {
-      return {
-        id: hid,
-        name: h.name ?? habitName,
-        completed: nextCompleted,
-        time: nextCompleted ? toggledAt : null,
-        completedTier: nextCompleted ? (tier ?? currentEntry?.completedTier ?? "standard") : undefined,
-      };
-    }
-    const existing = existingMap.get(hid);
-    return {
-      id: hid,
-      name: h.name ?? `Habit #${hid}`,
-      completed: existing?.completed ?? false,
-      time: existing?.time ?? null,
-      completedTier: existing?.completedTier,
-    };
-  });
+  const updatedTarget: DailyHabitEntry = {
+    id: Number(habitId),
+    name: targetHabit?.name ?? currentEntry?.name ?? habitName,
+    completed: nextCompleted,
+    time: nextCompleted ? toggledAt : null,
+  };
+  if (nextCompleted) {
+    updatedTarget.completedTier = tier ?? currentEntry?.completedTier ?? "standard";
+  }
+  existingMap.set(Number(habitId), updatedTarget);
 
-  // Root-level metrics
+  const updatedHabits: DailyHabitEntry[] = Array.from(existingMap.values());
+
+  // Root-level metrics for active mode
+  const activeModeHabitIds = new Set(modeHabits.map((h) => Number(h.id)));
   const totalHabits = modeHabits.length;
-  const checkedHabits = updatedHabits.filter((h) => h.completed).length;
+  const checkedHabits = updatedHabits.filter(
+    (h) => activeModeHabitIds.has(Number(h.id)) && h.completed
+  ).length;
   const leftHabits = Math.max(0, totalHabits - checkedHabits);
   const completionPercentage = totalHabits > 0 ? Math.round((checkedHabits / totalHabits) * 100) : 0;
   const motivationalMessage = getMotivationalMessage(completionPercentage, leftHabits);
@@ -1035,14 +1202,15 @@ export async function toggleHabit(
   try {
     await setDoc(
       entryRef,
-      {
+      sanitizeFirestoreData({
         ...entryPayload,
         updatedAt: serverTimestamp(),
-      },
+      }),
       { merge: true },
     );
   } catch (err) {
-    console.warn("Failed to setDoc daily entry for toggle:", err);
+    console.error("Failed to setDoc daily entry for toggle:", err);
+    throw err;
   }
 
   // 3. Directly update in-memory cache so subsequent reads reflect this immediately!
@@ -1053,7 +1221,9 @@ export async function toggleHabit(
       habitCache.todayHabits.set(
         cacheKey,
         list.map((h) =>
-          Number(h.id) === Number(habitId) ? { ...h, completed: nextCompleted ? 1 : 0 } : h
+          Number(h.id) === Number(habitId)
+            ? { ...h, completed: nextCompleted ? 1 : 0, completedTier: nextCompleted ? updatedTarget.completedTier : undefined }
+            : h
         ),
       );
     }
@@ -2565,7 +2735,7 @@ export async function saveMetrics(
   if (walkMinutes !== undefined) payload.walkMinutes = walkMinutes;
   if (deepWorkMinutes !== undefined) payload.deepWorkMinutes = deepWorkMinutes;
 
-  await setDoc(ref, payload, { merge: true });
+  await setDoc(ref, sanitizeFirestoreData(payload), { merge: true });
 }
 
 export async function getMetrics(date?: string): Promise<Metrics | null> {
@@ -3403,57 +3573,57 @@ const DEFAULT_SPIRITUAL_CHALLENGES: Array<{
   cadence: SpiritualCadence;
   sortOrder: number;
 }> = [
-  {
-    id: 1,
-    slug: "quran_5_ruku",
-    title: "Quran (5 rukū)",
-    description: "Read at least five rukū today.",
-    cadence: "daily",
-    sortOrder: 10,
-  },
-  {
-    id: 2,
-    slug: "surah_yaseen",
-    title: "Surah Yaseen (morning)",
-    description: "Recite Surah Yaseen in the morning.",
-    cadence: "daily",
-    sortOrder: 20,
-  },
-  {
-    id: 3,
-    slug: "surah_mulk",
-    title: "Surah Mulk (night)",
-    description: "Recite Surah Mulk at night.",
-    cadence: "daily",
-    sortOrder: 30,
-  },
-  {
-    id: 4,
-    slug: "azkar",
-    title: "Azkar",
-    description: "Morning and evening adhkar.",
-    cadence: "daily",
-    sortOrder: 40,
-  },
-  {
-    id: 5,
-    slug: "quran_consistency_week",
-    title: "Quran consistency challenge",
-    description:
-      "Stay consistent with Quran all week — log each day. Streak counts full Mon–Sun weeks.",
-    cadence: "weekly",
-    sortOrder: 50,
-  },
-  {
-    id: 6,
-    slug: "namaz_completion_week",
-    title: "Namaz completion challenge",
-    description:
-      "Complete all five prayers every day. Streak counts full weeks with 7/7 days logged.",
-    cadence: "weekly",
-    sortOrder: 60,
-  },
-];
+    {
+      id: 1,
+      slug: "quran_5_ruku",
+      title: "Quran (5 rukū)",
+      description: "Read at least five rukū today.",
+      cadence: "daily",
+      sortOrder: 10,
+    },
+    {
+      id: 2,
+      slug: "surah_yaseen",
+      title: "Surah Yaseen (morning)",
+      description: "Recite Surah Yaseen in the morning.",
+      cadence: "daily",
+      sortOrder: 20,
+    },
+    {
+      id: 3,
+      slug: "surah_mulk",
+      title: "Surah Mulk (night)",
+      description: "Recite Surah Mulk at night.",
+      cadence: "daily",
+      sortOrder: 30,
+    },
+    {
+      id: 4,
+      slug: "azkar",
+      title: "Azkar",
+      description: "Morning and evening adhkar.",
+      cadence: "daily",
+      sortOrder: 40,
+    },
+    {
+      id: 5,
+      slug: "quran_consistency_week",
+      title: "Quran consistency challenge",
+      description:
+        "Stay consistent with Quran all week — log each day. Streak counts full Mon–Sun weeks.",
+      cadence: "weekly",
+      sortOrder: 50,
+    },
+    {
+      id: 6,
+      slug: "namaz_completion_week",
+      title: "Namaz completion challenge",
+      description:
+        "Complete all five prayers every day. Streak counts full weeks with 7/7 days logged.",
+      cadence: "weekly",
+      sortOrder: 60,
+    },
+  ];
 
 export async function getSpiritualChallengesDashboard(
   date: string = todayISO(),
@@ -3639,10 +3809,12 @@ export async function setTimeBlockLog(
 export async function logBodyWeight(date: string, kg: number): Promise<void> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
+  const numKg = Number(kg);
+  if (!Number.isFinite(numKg) || numKg <= 0) return;
   const ref = doc(db, "users", uid, "body_weights", date);
-  await setDoc(ref, { date, kg, updatedAt: serverTimestamp() }, { merge: true });
+  await setDoc(ref, { date, kg: numKg, updatedAt: serverTimestamp() }, { merge: true });
   // Also keep metrics_daily synced
-  await saveMetrics({ weightKg: kg, date }).catch(() => {});
+  await saveMetrics({ weightKg: numKg, date }).catch(() => { });
 }
 
 export async function getBodyWeights(

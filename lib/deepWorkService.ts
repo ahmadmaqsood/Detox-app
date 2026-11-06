@@ -3,28 +3,17 @@ import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 import { todayISO } from "@/lib/dateUtils";
 import {
-  saveDeepWorkSession as saveFsDeepWorkSession,
-  getDeepWorkSessions as getFsDeepWorkSessions,
-  getLastDeepWorkSession as getFsLastDeepWorkSession,
-  getDeepWorkTasks as getFsDeepWorkTasks,
-  addDeepWorkTask as addFsDeepWorkTask,
-  toggleDeepWorkTask as toggleFsDeepWorkTask,
-  deleteDeepWorkTask as deleteFsDeepWorkTask,
-  getDeepWorkWeeklySummary as getFsDeepWorkWeeklySummary,
-  getDeepWorkDailyTargetMinutes as getFsDeepWorkDailyTargetMinutes,
-  setDeepWorkDailyTargetMinutes as setFsDeepWorkDailyTargetMinutes,
+  saveDeepWorkSession,
+  getDeepWorkSessions,
+  getLastDeepWorkSession,
+  getDeepWorkTasks,
+  addDeepWorkTask,
+  toggleDeepWorkTask,
+  deleteDeepWorkTask,
+  getDeepWorkWeeklySummary,
+  getDeepWorkDailyTargetMinutes,
+  setDeepWorkDailyTargetMinutes,
 } from "@/lib/firestoreDatabase";
-import {
-  saveDeepWorkSession as saveSqliteDeepWorkSession,
-  getDeepWorkSessions as getSqliteDeepWorkSessions,
-  getDeepWorkTasks as getSqliteDeepWorkTasks,
-  addDeepWorkTask as addSqliteDeepWorkTask,
-  toggleDeepWorkTask as toggleSqliteDeepWorkTask,
-  deleteDeepWorkTask as deleteSqliteDeepWorkTask,
-  getDeepWorkWeeklySummary as getSqliteDeepWorkWeeklySummary,
-  getDeepWorkDailyTargetMinutes as getSqliteDeepWorkDailyTargetMinutes,
-  setDeepWorkDailyTargetMinutes as setSqliteDeepWorkDailyTargetMinutes,
-} from "@/lib/database";
 import type {
   DeepWorkCategory,
   DeepWorkSession,
@@ -160,178 +149,18 @@ export async function cancelFocusNotification(notificationId: string): Promise<v
   }
 }
 
-// ─── Data Access Layer: Firestore Primary, SQLite Fallback ───────
+// ─── Data Access Layer: Firestore ─────────────────────────────────
 
-export async function getDeepWorkTasks(date: string = todayISO()): Promise<DeepWorkTask[]> {
-  try {
-    const tasks = await getFsDeepWorkTasks(date);
-    if (tasks && tasks.length > 0) return tasks;
-  } catch (e) {
-    console.warn("Firestore getDeepWorkTasks fallback to SQLite:", e);
-  }
-  try {
-    return await getSqliteDeepWorkTasks(date);
-  } catch {
-    return [];
-  }
-}
-
-export async function addDeepWorkTask(
-  task: Omit<DeepWorkTask, "id" | "createdAt" | "completedMinutes" | "completed"> & {
-    id?: string | number;
-    completedMinutes?: number;
-    completed?: number;
-  },
-): Promise<string | number> {
-  // Save to SQLite for offline resilience
-  try {
-    addSqliteDeepWorkTask(task).catch(() => {});
-  } catch {
-    // ignore
-  }
-
-  // Primary: save to Firestore
-  try {
-    return await addFsDeepWorkTask(task);
-  } catch (e) {
-    console.warn("Firestore addDeepWorkTask failed, returning sqlite:", e);
-    return await addSqliteDeepWorkTask(task);
-  }
-}
-
-export async function toggleDeepWorkTask(
-  id: string | number,
-  completed: boolean,
-): Promise<void> {
-  try {
-    if (typeof id === "number") {
-      toggleSqliteDeepWorkTask(id, completed).catch(() => {});
-    }
-  } catch {
-    // ignore
-  }
-  try {
-    await toggleFsDeepWorkTask(id, completed);
-  } catch (e) {
-    console.warn("Firestore toggleDeepWorkTask failed:", e);
-    if (typeof id === "number") {
-      await toggleSqliteDeepWorkTask(id, completed);
-    }
-  }
-}
-
-export async function deleteDeepWorkTask(id: string | number): Promise<void> {
-  try {
-    if (typeof id === "number") {
-      deleteSqliteDeepWorkTask(id).catch(() => {});
-    }
-  } catch {
-    // ignore
-  }
-  try {
-    await deleteFsDeepWorkTask(id);
-  } catch (e) {
-    console.warn("Firestore deleteDeepWorkTask failed:", e);
-    if (typeof id === "number") {
-      await deleteSqliteDeepWorkTask(id);
-    }
-  }
-}
-
-export async function saveDeepWorkSession(
-  session: Omit<DeepWorkSession, "id">,
-): Promise<string | number> {
-  // Mirror to SQLite for offline persistence
-  try {
-    saveSqliteDeepWorkSession({
-      ...session,
-      taskId: typeof session.taskId === "number" ? session.taskId : null,
-    }).catch(() => {});
-  } catch {
-    // ignore
-  }
-
-  // Primary: Save directly to Cloud Firestore
-  try {
-    const fsId = await saveFsDeepWorkSession(session);
-    return fsId;
-  } catch (e) {
-    console.warn("Firestore saveDeepWorkSession failed, saving sqlite:", e);
-    return await saveSqliteDeepWorkSession({
-      ...session,
-      taskId: typeof session.taskId === "number" ? session.taskId : null,
-    });
-  }
-}
-
-export async function getDeepWorkSessions(
-  date?: string,
-): Promise<DeepWorkSession[]> {
-  try {
-    const sessions = await getFsDeepWorkSessions(date);
-    if (sessions && sessions.length > 0) return sessions;
-  } catch (e) {
-    console.warn("Firestore getDeepWorkSessions fallback to SQLite:", e);
-  }
-  try {
-    return await getSqliteDeepWorkSessions(date);
-  } catch {
-    return [];
-  }
-}
-
-export async function getLastDeepWorkSession(): Promise<DeepWorkSession | null> {
-  try {
-    const fsLast = await getFsLastDeepWorkSession();
-    if (fsLast) return fsLast;
-  } catch (e) {
-    console.warn("Firestore getLastDeepWorkSession fallback:", e);
-  }
-  try {
-    const recent = await getSqliteDeepWorkSessions(todayISO());
-    return recent && recent.length > 0 ? recent[0] : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function getDeepWorkWeeklySummary(
-  endDate: string = todayISO(),
-): Promise<{ date: string; minutes: number }[]> {
-  try {
-    const weekly = await getFsDeepWorkWeeklySummary(endDate);
-    const totalMinutes = weekly.reduce((acc, w) => acc + w.minutes, 0);
-    if (totalMinutes > 0) return weekly;
-  } catch (e) {
-    console.warn("Firestore getDeepWorkWeeklySummary fallback to SQLite:", e);
-  }
-  try {
-    return await getSqliteDeepWorkWeeklySummary(endDate);
-  } catch {
-    return [];
-  }
-}
-
-export async function getDeepWorkDailyTargetMinutes(): Promise<number> {
-  try {
-    return await getFsDeepWorkDailyTargetMinutes();
-  } catch (e) {
-    console.warn("Firestore getDeepWorkDailyTargetMinutes fallback:", e);
-    return await getSqliteDeepWorkDailyTargetMinutes();
-  }
-}
-
-export async function setDeepWorkDailyTargetMinutes(min: number): Promise<void> {
-  try {
-    setSqliteDeepWorkDailyTargetMinutes(min).catch(() => {});
-  } catch {
-    // ignore
-  }
-  try {
-    await setFsDeepWorkDailyTargetMinutes(min);
-  } catch (e) {
-    console.warn("Firestore setDeepWorkDailyTargetMinutes fallback:", e);
-    await setSqliteDeepWorkDailyTargetMinutes(min);
-  }
-}
+export {
+  saveDeepWorkSession,
+  getDeepWorkSessions,
+  getLastDeepWorkSession,
+  getDeepWorkTasks,
+  addDeepWorkTask,
+  toggleDeepWorkTask,
+  deleteDeepWorkTask,
+  getDeepWorkWeeklySummary,
+  getDeepWorkDailyTargetMinutes,
+  setDeepWorkDailyTargetMinutes,
+};
 

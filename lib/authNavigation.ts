@@ -29,9 +29,13 @@ export function resolveAuthNavigation(args: {
   const onAuth =
     path === "/login" ||
     path === "/signup" ||
+    path === "/forgot-password" ||
+    path === "/reset-password" ||
     segments[0] === "(auth)" ||
     path.endsWith("/login") ||
-    path.endsWith("/signup");
+    path.endsWith("/signup") ||
+    path.endsWith("/forgot-password") ||
+    path.endsWith("/reset-password");
 
   // Onboarding is always accessible.
   if (onOnboarding) return { action: "allow" };

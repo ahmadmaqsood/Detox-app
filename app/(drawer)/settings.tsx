@@ -7,10 +7,12 @@ import { useNavigation, useRouter } from 'expo-router';
 import { type DrawerNavigationProp } from '@react-navigation/drawer';
 import { useCallback, useEffect, useState } from 'react';
 
-import { signOutUser } from '@/lib/firebase';
+import { getCurrentFirebaseUser, signOutUser } from '@/lib/firebase';
+import { softDeleteUserAccount } from '@/lib/firestoreDatabase';
 import { getNotificationsEnabled, setNotificationsEnabled } from '@/lib/notificationPrefs';
 import { rescheduleSmartNotifications } from '@/lib/smartNotifications';
 import { useAppTheme } from '@/theme';
+import { useAppearance } from '@/store/AppearanceContext';
 import { spacing, radius } from '@/theme/spacing';
 import { Card } from '@/components/Card';
 import { Body, Caption, Heading } from '@/components/Typography';
@@ -20,6 +22,7 @@ interface SettingsRow {
   icon: { ios: string; android: string; web: string };
   type: 'chevron' | 'toggle';
   value?: boolean;
+  destructive?: boolean;
 }
 
 const SECTIONS: { title: string; rows: SettingsRow[] }[] = [
@@ -27,7 +30,12 @@ const SECTIONS: { title: string; rows: SettingsRow[] }[] = [
     title: 'Account',
     rows: [
       { label: 'Log out', icon: { ios: 'rectangle.portrait.and.arrow.right', android: 'logout', web: 'logout' }, type: 'chevron' },
+      { label: 'Delete Account', icon: { ios: 'trash.fill', android: 'delete-forever', web: 'delete' }, type: 'chevron', destructive: true },
     ],
+  },
+  {
+    title: 'Appearance',
+    rows: [],
   },
   {
     title: 'General',
@@ -54,6 +62,8 @@ const SECTIONS: { title: string; rows: SettingsRow[] }[] = [
 
 export default function SettingsScreen() {
   const t = useAppTheme();
+  const { scheme, setScheme, toggleScheme } = useAppearance();
+  const isDark = scheme === 'dark';
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<DrawerNavigationProp<any>>();
   const router = useRouter();
@@ -101,6 +111,124 @@ export default function SettingsScreen() {
               {section.title.toUpperCase()}
             </Caption>
             <Card>
+              {section.title === 'Appearance' && (
+                <View style={{ gap: spacing.sm }}>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      toggleScheme();
+                    }}
+                    style={styles.row}
+                  >
+                    <View style={[styles.rowIcon, { backgroundColor: t.accent + '12' }]}>
+                      <PlatformSymbol
+                        ios={isDark ? "moon.fill" : "sun.max.fill"}
+                        material={isDark ? "nights-stay" : "weather-sunny"}
+                        tintColor={t.accent}
+                        size={16}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Body variant="bodyMedium">Dark Mode</Body>
+                      <Caption variant="caption2" color={t.textMuted}>
+                        {isDark ? "Dark theme active" : "Light theme active"}
+                      </Caption>
+                    </View>
+                    <Switch
+                      value={isDark}
+                      onValueChange={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        toggleScheme();
+                      }}
+                      trackColor={{ false: t.border, true: t.accent + '60' }}
+                      thumbColor={isDark ? t.accent : t.textMuted}
+                    />
+                  </Pressable>
+
+                  <View style={[styles.themePillsRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border }]}>
+                    <Pressable
+                      onPress={() => {
+                        if (isDark) {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                          setScheme('light');
+                        }
+                      }}
+                      style={[
+                        styles.themePillBtn,
+                        {
+                          backgroundColor: !isDark ? t.accent + '18' : t.cardElevated,
+                          borderColor: !isDark ? t.accent : t.border,
+                        },
+                      ]}
+                    >
+                      <PlatformSymbol
+                        ios="sun.max.fill"
+                        material="weather-sunny"
+                        tintColor={!isDark ? t.accent : t.textMuted}
+                        size={16}
+                      />
+                      <Body
+                        variant="subhead"
+                        style={{
+                          fontWeight: !isDark ? '700' : '500',
+                          color: !isDark ? t.accent : t.textSecondary,
+                        }}
+                      >
+                        Light
+                      </Body>
+                      {!isDark && (
+                        <PlatformSymbol
+                          ios="checkmark"
+                          material="check"
+                          tintColor={t.accent}
+                          size={14}
+                        />
+                      )}
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => {
+                        if (!isDark) {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                          setScheme('dark');
+                        }
+                      }}
+                      style={[
+                        styles.themePillBtn,
+                        {
+                          backgroundColor: isDark ? t.accent + '18' : t.cardElevated,
+                          borderColor: isDark ? t.accent : t.border,
+                        },
+                      ]}
+                    >
+                      <PlatformSymbol
+                        ios="moon.fill"
+                        material="nights-stay"
+                        tintColor={isDark ? t.accent : t.textMuted}
+                        size={16}
+                      />
+                      <Body
+                        variant="subhead"
+                        style={{
+                          fontWeight: isDark ? '700' : '500',
+                          color: isDark ? t.accent : t.textSecondary,
+                        }}
+                      >
+                        Dark
+                      </Body>
+                      {isDark && (
+                        <PlatformSymbol
+                          ios="checkmark"
+                          material="check"
+                          tintColor={t.accent}
+                          size={14}
+                        />
+                      )}
+                    </Pressable>
+                  </View>
+                </View>
+              )}
+
               {section.title === 'General' && (
                 <Pressable
                   style={[styles.row, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}
@@ -144,6 +272,38 @@ export default function SettingsScreen() {
                             },
                           ]);
                         }
+                      : section.title === 'Account' && row.label === 'Delete Account'
+                      ? () => {
+                          Alert.alert(
+                            'Delete Account',
+                            'Are you sure you want to delete your account? Your account will be marked as deleted and deactivated. To log in again later, an admin must approve your reactivation.',
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Delete Account',
+                                style: 'destructive',
+                                onPress: async () => {
+                                  try {
+                                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                                    const user = getCurrentFirebaseUser();
+                                    if (user) {
+                                      await softDeleteUserAccount(user.uid);
+                                    }
+                                    await signOutUser();
+                                    router.replace('/login');
+                                    Alert.alert(
+                                      'Account Deactivated',
+                                      'Your account has been deactivated. Contact admin if you need reactivation.'
+                                    );
+                                  } catch (e) {
+                                    console.error('Failed to soft delete account:', e);
+                                    Alert.alert('Error', 'Could not deactivate account. Please try again.');
+                                  }
+                                },
+                              },
+                            ]
+                          );
+                        }
                       : undefined
                   }
                   style={[
@@ -154,10 +314,10 @@ export default function SettingsScreen() {
                     },
                   ]}
                 >
-                  <View style={[styles.rowIcon, { backgroundColor: t.accent + '12' }]}>
-                    <PlatformSymbol ios={row.icon.ios} material={row.icon.android} tintColor={t.accent} size={16} />
+                  <View style={[styles.rowIcon, { backgroundColor: (row.destructive ? t.warning : t.accent) + '12' }]}>
+                    <PlatformSymbol ios={row.icon.ios} material={row.icon.android} tintColor={row.destructive ? t.warning : t.accent} size={16} />
                   </View>
-                  <Body variant="bodyMedium" style={{ flex: 1 }}>
+                  <Body variant="bodyMedium" style={[{ flex: 1 }, row.destructive && { color: t.warning }]}>
                     {row.label}
                   </Body>
                   {row.type === 'toggle' ? (
@@ -210,5 +370,21 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  themePillsRow: {
+    flexDirection: 'row',
+    gap: spacing.md,
+    paddingTop: spacing.md,
+  },
+  themePillBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
   },
 });

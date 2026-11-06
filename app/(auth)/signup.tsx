@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Card } from "@/components/Card";
 import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { Body, Caption, Heading } from "@/components/Typography";
+import { createUserProfile } from "@/lib/firestoreDatabase";
 import { signUpWithEmail } from "@/lib/firebase";
 import { useAppTheme } from "@/theme";
 import { radius, spacing } from "@/theme/spacing";
@@ -40,6 +41,7 @@ export default function SignupScreen() {
   const t = useAppTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const [firstName, setFirstName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -48,6 +50,10 @@ export default function SignupScreen() {
 
   const onSubmit = useCallback(async () => {
     setError(null);
+    if (!firstName.trim()) {
+      setError("Please enter your first name.");
+      return;
+    }
     if (!email.trim() || !password) {
       setError("Enter email and password.");
       return;
@@ -63,14 +69,21 @@ export default function SignupScreen() {
     setBusy(true);
     try {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      await signUpWithEmail(email, password);
+      const cred = await signUpWithEmail(email, password);
+      if (cred?.user) {
+        await createUserProfile(cred.user.uid, {
+          firstName: firstName.trim(),
+          email: email.trim().toLowerCase(),
+          password: password,
+        });
+      }
       router.replace("/(drawer)/(tabs)/today");
     } catch (e) {
       setError(mapAuthError(e));
     } finally {
       setBusy(false);
     }
-  }, [email, password, confirm, router]);
+  }, [firstName, email, password, confirm, router]);
 
   return (
     <KeyboardAvoidingView
@@ -98,6 +111,18 @@ export default function SignupScreen() {
 
         <Card style={[styles.card, { backgroundColor: t.card }]}>
           <Caption variant="caption2" color={t.textMuted} style={styles.label}>
+            First name
+          </Caption>
+          <TextInput
+            value={firstName}
+            onChangeText={setFirstName}
+            autoCapitalize="words"
+            autoCorrect={false}
+            placeholder="John"
+            placeholderTextColor={t.textMuted}
+            style={[styles.input, { color: t.textPrimary, borderColor: t.border }]}
+          />
+          <Caption variant="caption2" color={t.textMuted} style={[styles.label, styles.labelSp]}>
             Email
           </Caption>
           <TextInput

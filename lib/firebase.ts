@@ -4,15 +4,14 @@ import { getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
   createUserWithEmailAndPassword,
   getAuth,
-  initializeAuth,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   type Auth,
-  type User,
+  type User
 } from "firebase/auth";
-import { getFirestore, type Firestore } from "firebase/firestore";
+import { getFirestore, initializeFirestore, type Firestore } from "firebase/firestore";
 import { Platform } from "react-native";
 
 type FirebaseWebConfig = {
@@ -51,27 +50,30 @@ export function getFirebaseApp(): FirebaseApp | null {
   return _app;
 }
 
-function initAuth(app: FirebaseApp): Auth {
+function initAuth(app: FirebaseApp): Auth | null {
   if (Platform.OS === "web") {
-    return getAuth(app);
-  }
-  // Metro resolves `firebase/auth` to the RN implementation; `getReactNativePersistence` exists
-  // at runtime but is omitted from the umbrella TypeScript export.
-  const nativeMod = require("firebase/auth") as {
-    initializeAuth: typeof initializeAuth;
-    getAuth: typeof getAuth;
-    getReactNativePersistence: (storage: typeof AsyncStorage) => import("firebase/auth").Persistence;
-  };
-  try {
-    return nativeMod.initializeAuth(app, {
-      persistence: nativeMod.getReactNativePersistence(AsyncStorage),
-    });
-  } catch (e: unknown) {
-    const code = (e as { code?: string })?.code;
-    if (code === "auth/already-initialized") {
-      return nativeMod.getAuth(app);
+    try {
+      return getAuth(app);
+    } catch (e) {
+      console.warn("Failed to get web auth", e);
+      return null;
     }
-    throw e;
+  }
+  try {
+    const nativeMod = require("firebase/auth") as any;
+    if (typeof nativeMod?.getReactNativePersistence === "function") {
+      return nativeMod.initializeAuth(app, {
+        persistence: nativeMod.getReactNativePersistence(AsyncStorage),
+      });
+    }
+    return getAuth(app);
+  } catch (e: unknown) {
+    try {
+      return getAuth(app);
+    } catch (err) {
+      console.warn("Failed to initialize Firebase Auth:", err ?? e);
+      return null;
+    }
   }
 }
 
@@ -79,7 +81,12 @@ export function getFirebaseAuth(): Auth | null {
   if (_auth) return _auth;
   const app = getFirebaseApp();
   if (!app) return null;
-  _auth = initAuth(app);
+  try {
+    _auth = initAuth(app);
+  } catch (e) {
+    console.warn("Unexpected getFirebaseAuth error:", e);
+    _auth = null;
+  }
   return _auth;
 }
 
@@ -87,7 +94,13 @@ export function getFirestoreDb(): Firestore | null {
   if (_db) return _db;
   const app = getFirebaseApp();
   if (!app) return null;
-  _db = getFirestore(app);
+  try {
+    _db = initializeFirestore(app, {
+      ignoreUndefinedProperties: true,
+    });
+  } catch {
+    _db = getFirestore(app);
+  }
   return _db;
 }
 
@@ -101,7 +114,7 @@ export function subscribeAuth(
   const auth = getFirebaseAuth();
   if (!auth) {
     callback(null);
-    return () => {};
+    return () => { };
   }
   return onAuthStateChanged(auth, callback);
 }

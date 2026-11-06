@@ -22,7 +22,7 @@ export async function getTodayWaterGlasses(date?: string): Promise<number> {
     const m = await getMetrics(day).catch(() => null);
     if (m?.waterGlasses !== undefined && m.waterGlasses !== null) {
       const v = Number(m.waterGlasses);
-      await AsyncStorage.setItem(`${WATER_STORAGE_KEY_PREFIX}${day}`, String(v)).catch(() => {});
+      await AsyncStorage.setItem(`${WATER_STORAGE_KEY_PREFIX}${day}`, String(v)).catch(() => { });
       return v;
     }
     return 0;
@@ -34,7 +34,7 @@ export async function getTodayWaterGlasses(date?: string): Promise<number> {
 /** Set water glasses for today and sync to Firestore metrics */
 export async function setTodayWaterGlasses(count: number, date?: string): Promise<number> {
   const day = date ?? todayISO();
-  const sanitized = Math.max(0, count);
+  const sanitized = Math.max(0, Math.floor(Number(count) || 0));
   try {
     await AsyncStorage.setItem(`${WATER_STORAGE_KEY_PREFIX}${day}`, String(sanitized));
     await saveMetrics({ waterGlasses: sanitized, date: day }).catch(() => { });
