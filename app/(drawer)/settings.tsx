@@ -1,4 +1,4 @@
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PlatformSymbol } from '@/components/PlatformSymbol';
 import * as Haptics from 'expo-haptics';
@@ -11,6 +11,13 @@ import { getCurrentFirebaseUser, signOutUser } from '@/lib/firebase';
 import { softDeleteUserAccount } from '@/lib/firestoreDatabase';
 import { getNotificationsEnabled, setNotificationsEnabled } from '@/lib/notificationPrefs';
 import { rescheduleSmartNotifications } from '@/lib/smartNotifications';
+import {
+  DEFAULT_SUPPORT_CONTACT,
+  formatPhoneDisplay,
+  getSupportContact,
+  saveSupportContact,
+} from '@/lib/urgeSupportService';
+import type { UrgeSupportContact } from '@/lib/types';
 import { useAppTheme } from '@/theme';
 import { useAppearance } from '@/store/AppearanceContext';
 import { spacing, radius } from '@/theme/spacing';
@@ -68,9 +75,18 @@ export default function SettingsScreen() {
   const navigation = useNavigation<DrawerNavigationProp<any>>();
   const router = useRouter();
   const [notificationsOn, setNotificationsOn] = useState(true);
+  const [supportContact, setSupportContact] = useState<UrgeSupportContact>(DEFAULT_SUPPORT_CONTACT);
+  const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [contactNameDraft, setContactNameDraft] = useState(DEFAULT_SUPPORT_CONTACT.name);
+  const [contactPhoneDraft, setContactPhoneDraft] = useState(DEFAULT_SUPPORT_CONTACT.phone);
 
   const loadNotif = useCallback(async () => {
-    setNotificationsOn(await getNotificationsEnabled());
+    const [nOn, sc] = await Promise.all([
+      getNotificationsEnabled(),
+      getSupportContact(),
+    ]);
+    setNotificationsOn(nOn);
+    setSupportContact(sc);
   }, []);
 
   useEffect(() => {
@@ -230,27 +246,50 @@ export default function SettingsScreen() {
               )}
 
               {section.title === 'General' && (
-                <Pressable
-                  style={[styles.row, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}
-                >
-                  <View style={[styles.rowIcon, { backgroundColor: t.accent + '12' }]}>
-                    <PlatformSymbol ios="bell.fill" material="notifications" tintColor={t.accent} size={16} />
-                  </View>
-                  <Body variant="bodyMedium" style={{ flex: 1 }}>
-                    Notifications
-                  </Body>
-                  <Switch
-                    value={notificationsOn}
-                    onValueChange={async (v) => {
+                <>
+                  <Pressable
+                    style={[styles.row, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}
+                  >
+                    <View style={[styles.rowIcon, { backgroundColor: t.accent + '12' }]}>
+                      <PlatformSymbol ios="bell.fill" material="notifications" tintColor={t.accent} size={16} />
+                    </View>
+                    <Body variant="bodyMedium" style={{ flex: 1 }}>
+                      Notifications
+                    </Body>
+                    <Switch
+                      value={notificationsOn}
+                      onValueChange={async (v) => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        setNotificationsOn(v);
+                        await setNotificationsEnabled(v);
+                        await rescheduleSmartNotifications();
+                      }}
+                      trackColor={{ false: t.border, true: t.accent + '60' }}
+                      thumbColor={notificationsOn ? t.accent : t.textMuted}
+                    />
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
                       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      setNotificationsOn(v);
-                      await setNotificationsEnabled(v);
-                      await rescheduleSmartNotifications();
+                      setContactNameDraft(supportContact.name);
+                      setContactPhoneDraft(supportContact.phone);
+                      setContactModalOpen(true);
                     }}
-                    trackColor={{ false: t.border, true: t.accent + '60' }}
-                    thumbColor={notificationsOn ? t.accent : t.textMuted}
-                  />
-                </Pressable>
+                    style={[styles.row, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}
+                  >
+                    <View style={[styles.rowIcon, { backgroundColor: t.accent + '12' }]}>
+                      <PlatformSymbol ios="phone.fill" material="call" tintColor={t.accent} size={16} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Body variant="bodyMedium">Support Contact</Body>
+                      <Caption variant="caption2" color={t.textMuted}>
+                        {supportContact.name} · {formatPhoneDisplay(supportContact.phone)}
+                      </Caption>
+                    </View>
+                    <PlatformSymbol ios="chevron.right" material="chevron_right" tintColor={t.textMuted} size={14} />
+                  </Pressable>
+                </>
               )}
 
               {section.rows.map((row, ri) => (
@@ -335,6 +374,68 @@ export default function SettingsScreen() {
           </Animated.View>
         ))}
       </ScrollView>
+
+      {/* Support Contact Edit Modal */}
+      <Modal
+        visible={contactModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setContactModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: t.card, borderColor: t.border }]}>
+            <Heading variant="title3">Support Contact</Heading>
+            <Caption variant="caption1" color={t.textMuted}>
+              Urge Mode dials this person automatically when you tap Call.
+            </Caption>
+            <View style={{ gap: spacing.xs }}>
+              <Caption variant="caption2" color={t.textSecondary}>Name</Caption>
+              <TextInput
+                value={contactNameDraft}
+                onChangeText={setContactNameDraft}
+                placeholder="Ramzan"
+                placeholderTextColor={t.textMuted}
+                style={[styles.modalInput, { backgroundColor: t.background, color: t.textPrimary, borderColor: t.border }]}
+              />
+            </View>
+            <View style={{ gap: spacing.xs }}>
+              <Caption variant="caption2" color={t.textSecondary}>Phone Number</Caption>
+              <TextInput
+                value={contactPhoneDraft}
+                onChangeText={setContactPhoneDraft}
+                placeholder="03217275747"
+                placeholderTextColor={t.textMuted}
+                keyboardType="phone-pad"
+                style={[styles.modalInput, { backgroundColor: t.background, color: t.textPrimary, borderColor: t.border }]}
+              />
+            </View>
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setContactModalOpen(false)}
+                style={[styles.modalBtn, { backgroundColor: t.cardElevated }]}
+              >
+                <Body variant="subhead" color={t.textPrimary}>Cancel</Body>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  const saved = await saveSupportContact({
+                    name: contactNameDraft,
+                    phone: contactPhoneDraft,
+                  });
+                  setSupportContact(saved);
+                  setContactModalOpen(false);
+                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                }}
+                style={[styles.modalBtn, { backgroundColor: t.accent }]}
+              >
+                <Body variant="subhead" color={t.textInverse} style={{ fontWeight: '700' }}>
+                  Save
+                </Body>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -386,5 +487,38 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     borderRadius: radius.md,
     borderWidth: 1,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.xl,
+  },
+  modalCard: {
+    width: '100%',
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    padding: spacing.xl,
+    gap: spacing.md,
+  },
+  modalInput: {
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+    fontSize: 15,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  modalBtn: {
+    flex: 1,
+    paddingVertical: spacing.md,
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

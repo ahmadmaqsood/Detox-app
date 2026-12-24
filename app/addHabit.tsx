@@ -1,4 +1,5 @@
 import { HabitIconView } from '@/components/HabitIconView';
+import { HabitLoader } from '@/components/HabitLoader';
 import {
   HABIT_ICON_OPTIONS,
 } from '@/constants/habitIcons';
@@ -291,12 +292,30 @@ export default function AddHabitScreen() {
             }
           : undefined;
 
+      const inferredAchievementCategory =
+        lifeArea === 'spiritual'
+          ? 'spiritual'
+          : lifeArea === 'food'
+            ? 'diet'
+            : lifeArea === 'physical' || lifeArea === 'walk' || lifeArea === 'stretching'
+              ? 'physical'
+              : lifeArea === 'mental' || lifeArea === 'meditation' || lifeArea === 'reading' || lifeArea === 'learning'
+                ? 'mental'
+                : 'discipline';
+
       const payload = {
         name: name.trim(),
         icon: selectedIcon,
         color: selectedColor,
         mode: habitMode,
         lifeArea,
+        achievementCategory: inferredAchievementCategory as
+          | 'mental'
+          | 'spiritual'
+          | 'physical'
+          | 'discipline'
+          | 'gym'
+          | 'diet',
         targetPerDay: target,
         detoxOnly,
         difficultyLevels: diffLevels,
@@ -325,8 +344,7 @@ export default function AddHabitScreen() {
   if (isEditing && loadingHabit) {
     return (
       <View style={[styles.centered, { backgroundColor: bg }]}>
-        <ActivityIndicator size="large" color={BRAND_PURPLE} />
-        <Text style={[styles.loadingText, { color: textMuted }]}>Loading habit details...</Text>
+        <HabitLoader size={124} />
       </View>
     );
   }

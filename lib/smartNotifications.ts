@@ -38,7 +38,10 @@ export async function requestNotificationPermissions(): Promise<boolean> {
 }
 
 function buildSmartBodies(
-  s: Awaited<ReturnType<typeof getInsightSignals>>,
+  s: Pick<
+    Awaited<ReturnType<typeof getInsightSignals>>,
+    "currentStreak" | "todayDone" | "todayTotal"
+  >,
   riskScore: number,
   hardMode: boolean,
 ) {
@@ -97,10 +100,14 @@ export async function rescheduleSmartNotifications(): Promise<void> {
     if (!granted) return;
 
     const [signals, metrics, hardMode, antiLazy] = await Promise.all([
-      getInsightSignals(),
-      getMetrics(),
-      getHardMode(),
-      getAntiLazinessEnabled(),
+      getInsightSignals().catch(() => ({
+        currentStreak: 0,
+        todayDone: 0,
+        todayTotal: 0,
+      })),
+      getMetrics().catch(() => null),
+      getHardMode().catch(() => false),
+      getAntiLazinessEnabled().catch(() => false),
     ]);
 
     const riskScore = metrics?.riskScore ?? 0;
@@ -170,6 +177,29 @@ export async function rescheduleSmartNotifications(): Promise<void> {
         });
       }
     }
+
+    // Re-schedule user's gentle urge-window reminder if enabled (so cancelAll never drops it)
+    const { getUrgeReminderPref } = await import("@/lib/urgeSupportService");
+    const urgePref = await getUrgeReminderPref();
+    if (urgePref?.enabled) {
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: "Gentle check-in",
+          body: "Your toughest urge window is coming up soon. Put the phone away early and protect your streak.",
+          sound: true,
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DAILY,
+          hour: urgePref.hour,
+          minute: urgePref.minute,
+          channelId: channel,
+        },
+      });
+    }
+
+    // Re-build Diet & Fitness one-off notifications so cancelAll never wipes them
+    const { rebuildHealthNotifications } = await import("@/lib/health/healthNotifications");
+    await rebuildHealthNotifications().catch(() => {});
   } catch (err) {
     console.warn("rescheduleSmartNotifications failed:", err);
   }

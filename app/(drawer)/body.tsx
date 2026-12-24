@@ -1,1701 +1,762 @@
+import { Ionicons } from "@expo/vector-icons";
 import { type DrawerNavigationProp } from "@react-navigation/drawer";
 import * as Haptics from "expo-haptics";
-import { useFocusEffect, useNavigation } from "expo-router";
+import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  Alert,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  TextInput,
-  View,
-} from "react-native";
-import Animated, {
-  FadeIn,
-  FadeInDown,
-} from "react-native-reanimated";
+import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Circle, Line, Path, Polyline, Rect } from "react-native-svg";
 
-import { Button } from "@/components/Button";
-import { Card } from "@/components/Card";
-import { PlatformSymbol } from "@/components/PlatformSymbol";
-import { Body, Caption, Heading } from "@/components/Typography";
-import { computeEnergyScore } from "@/lib/energyScore";
+import { HabitLoader } from "@/components/HabitLoader";
+import { CoachFigure } from "@/components/health/figures/CoachFigure";
+import { FitAthleteFigure } from "@/components/health/figures/FitAthleteFigure";
+import { WalkSceneFigure } from "@/components/health/figures/WalkSceneFigure";
+import { HealthBottomNav } from "@/components/health/HealthBottomNav";
+import { todayISO } from "@/lib/dateUtils";
 import {
-  getBodyWeights,
-  getGoalWeightKg,
-  getMetrics,
-  logBodyWeight,
-  saveMetrics,
-  setGoalWeightKg,
-} from "@/lib/firestoreDatabase";
+  calculateWalkMinutesLeft,
+  SHORT_SLEEP_THRESHOLD_MIN,
+} from "@/lib/health/calculations";
 import {
-  computeStepMetrics,
-  DEFAULT_STEP_GOAL,
-  getTodaySteps,
-  isPedometerAvailable,
-  saveDailySteps,
-  subscribeLivePedometer,
-  syncPedometerSensorSteps,
-  type StepMetricsSummary,
-} from "@/lib/pedometerService";
-import type { EnergyLevel, Metrics, MoodState } from "@/lib/types";
-import {
-  addWaterGlass,
-  DEFAULT_GLASS_TARGET,
-  getTodayWaterGlasses,
-  getWaterHourlyReminderEnabled,
-  GLASS_ML,
-  removeWaterGlass,
-  setWaterHourlyReminderEnabled,
-} from "@/lib/waterService";
-import { useAppTheme } from "@/theme";
-import { radius, spacing } from "@/theme/spacing";
+  getActiveSleepLog,
+  getAllSleepLogs,
+  getAllWeightLogs,
+  getAllWorkouts,
+  getGoalsOrDefaults,
+  getStepDay,
+  getTodayEnergyCheck,
+  saveEnergyCheck,
+} from "@/lib/health/healthStorage";
+import { HEALTH_COLORS } from "@/lib/health/healthTheme";
+import type {
+  EnergyCheckLevel,
+  SleepLog,
+  StepDay,
+  WeightLog,
+  WorkoutRecord,
+} from "@/lib/health/types";
 
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
+function formatSpacedSleep(totalMin: number): string {
+  const m = Math.max(0, Math.round(totalMin));
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  if (h === 0) return `${rem} min`;
+  if (rem === 0) return `${h} h`;
+  return `${h} h ${rem} min`;
 }
 
-function addDays(iso: string, delta: number): string {
-  const d = new Date(iso + "T12:00:00");
-  d.setDate(d.getDate() + delta);
-  return d.toISOString().slice(0, 10);
+function BatteryTileIcon({
+  fillWidth,
+  selected,
+}: {
+  fillWidth: number;
+  selected: boolean;
+}) {
+  const ink = selected ? "#ffffff" : "#3c4257";
+  return (
+    <Svg width={50} height={24} viewBox="0 0 50 24">
+      <Rect
+        x={1.5}
+        y={1.5}
+        width={42}
+        height={21}
+        rx={7}
+        fill="none"
+        stroke={ink}
+        strokeWidth={2.5}
+      />
+      <Path
+        d="M47.5 9v6"
+        stroke={ink}
+        strokeWidth={3}
+        strokeLinecap="round"
+      />
+      <Rect
+        x={5.5}
+        y={5.5}
+        width={fillWidth}
+        height={13}
+        rx={4}
+        fill={ink}
+      />
+    </Svg>
+  );
 }
 
-const MONTH_NAMES = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December"
-];
-
-export default function BodyScreen() {
-  const t = useAppTheme();
-  const insets = useSafeAreaInsets();
+export default function FitnessHomeScreen() {
   const navigation = useNavigation<DrawerNavigationProp<any>>();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
   const day = todayISO();
 
-  // Steps state
-  const [steps, setSteps] = useState(0);
-  const [stepGoal, setStepGoal] = useState(DEFAULT_STEP_GOAL);
-  const [pedometerActive, setPedometerActive] = useState(false);
-  const [selectedDayISO, setSelectedDayISO] = useState(day);
+  const [loading, setLoading] = useState(true);
+  const [stepDay, setStepDay] = useState<StepDay>({
+    localDate: day,
+    steps: 0,
+    hourly: Array.from({ length: 24 }, () => 0),
+    source: "manual",
+    updatedAt: "",
+  });
+  const [goals, setGoals] = useState({
+    waterGoalMl: 2500,
+    stepsGoal: 10000,
+    sleepGoalMin: 420,
+    heightCm: 175,
+    weightKg: 74.7,
+    goalKg: 70,
+  });
+  const [workouts, setWorkouts] = useState<WorkoutRecord[]>([]);
+  const [activeSleep, setActiveSleep] = useState<SleepLog | null>(null);
+  const [sleepLogs, setSleepLogs] = useState<SleepLog[]>([]);
+  const [weights, setWeights] = useState<WeightLog[]>([]);
+  const [energy, setEnergy] = useState<EnergyCheckLevel | null>(null);
+  const [k, setK] = useState(1);
 
-  // Water state
-  const [waterGlasses, setWaterGlasses] = useState(0);
-  const [hourlyWaterReminder, setHourlyWaterReminder] = useState(false);
-
-  // Sleep & Vitals
-  const [sleepMinutes, setSleepMinutes] = useState(0);
-  const [bedTime, setBedTime] = useState<string>("23:00");
-  const [wakeTime, setWakeTime] = useState<string>("07:00");
-  const [weightKg, setWeightKg] = useState<number | null>(null);
-  const [goalWeightKg, setGoalWeightState] = useState<number | null>(null);
-  const [heightCm, setHeightCm] = useState<number | null>(null);
-
-  // Movement & Outdoor logs (Milestone 4)
-  const [walkMinutes, setWalkMinutes] = useState(0);
-  const [workoutMinutes, setWorkoutMinutes] = useState(0);
-  const [stretchingMinutes, setStretchingMinutes] = useState(0);
-  const [outdoorMinutes, setOutdoorMinutes] = useState(0);
-
-  // Energy & Mood check-in (Milestone 4)
-  const [energyRating, setEnergyRating] = useState<EnergyLevel | null>(null);
-  const [moodRating, setMoodRating] = useState<MoodState | null>(null);
-
-  // Correlation: yesterday metrics
-  const [yesterdaySleepMins, setYesterdaySleepMins] = useState<number>(0);
-  const [yesterdayScreenTime, setYesterdayScreenTime] = useState<number>(0);
-
-  // History & charts
-  const [chartDays, setChartDays] = useState<{ date: string; dayNum: number; steps: number }[]>([]);
-  const [metricsByDate, setMetricsByDate] = useState<Record<string, Metrics>>({});
-  const [weightsHistory, setWeightsHistory] = useState<{ date: string; kg: number }[]>([]);
-
-  // Modals
-  const [weightModal, setWeightModal] = useState(false);
-  const [weightInput, setWeightInput] = useState("");
-  const [goalInput, setGoalInput] = useState("");
-
-  const [heightModal, setHeightModal] = useState(false);
-  const [heightInput, setHeightInput] = useState("");
-
-  const [sleepModal, setSleepModal] = useState(false);
-  const [sleepHoursInput, setSleepHoursInput] = useState("");
-  const [sleepMinutesInput, setSleepMinutesInput] = useState("");
-  const [bedTimeInput, setBedTimeInput] = useState("23:00");
-  const [wakeTimeInput, setWakeTimeInput] = useState("07:00");
-
-  const [stepGoalModal, setStepGoalModal] = useState(false);
-  const [stepGoalInput, setStepGoalInput] = useState("");
-
-  const [movementModal, setMovementModal] = useState(false);
-
-  // Current month label
-  const currentMonthLabel = useMemo(() => {
-    const curDate = new Date();
-    return MONTH_NAMES[curDate.getMonth()];
-  }, []);
-
-  // Load all data from Firestore as source of truth
   const load = useCallback(async () => {
-    // 1. Pedometer sensor
-    const available = await isPedometerAvailable();
-    setPedometerActive(available);
-
-    const [hardwareSteps, savedSteps] = await Promise.all([
-      syncPedometerSensorSteps(day),
-      getTodaySteps(day),
-    ]);
-    const currentSteps = hardwareSteps != null ? hardwareSteps : savedSteps;
-    setSteps(currentSteps);
-
-    // 2. Water glasses & reminder
-    const [glasses, reminderOn] = await Promise.all([
-      getTodayWaterGlasses(day),
-      getWaterHourlyReminderEnabled(),
-    ]);
-    setWaterGlasses(glasses);
-    setHourlyWaterReminder(reminderOn);
-
-    // 3. Firestore metrics for today
-    const [todayMetrics, yestMetrics, goalKg, weights7] = await Promise.all([
-      getMetrics(day),
-      getMetrics(addDays(day, -1)),
-      getGoalWeightKg(),
-      getBodyWeights(addDays(day, -6), day),
-    ]);
-
-    if (todayMetrics) {
-      if (todayMetrics.sleepMinutes != null) setSleepMinutes(todayMetrics.sleepMinutes);
-      if (todayMetrics.bedTime) setBedTime(todayMetrics.bedTime);
-      if (todayMetrics.wakeTime) setWakeTime(todayMetrics.wakeTime);
-      if (todayMetrics.heightCm != null) setHeightCm(todayMetrics.heightCm);
-      if (todayMetrics.weightKg != null) setWeightKg(todayMetrics.weightKg);
-      if (todayMetrics.waterGlasses != null) setWaterGlasses(todayMetrics.waterGlasses);
-      if (todayMetrics.energyRating) setEnergyRating(todayMetrics.energyRating);
-      if (todayMetrics.moodRating) setMoodRating(todayMetrics.moodRating);
-      if (todayMetrics.walkMinutes != null) setWalkMinutes(todayMetrics.walkMinutes);
-      if (todayMetrics.workoutMinutes != null) setWorkoutMinutes(todayMetrics.workoutMinutes);
-      if (todayMetrics.stretchingMinutes != null) setStretchingMinutes(todayMetrics.stretchingMinutes);
-      if (todayMetrics.outdoorMinutes != null) setOutdoorMinutes(todayMetrics.outdoorMinutes);
-      if (todayMetrics.steps != null && todayMetrics.steps > currentSteps) {
-        setSteps(todayMetrics.steps);
-      }
+    try {
+      const [sd, g, wo, actS, allS, wl, en] = await Promise.all([
+        getStepDay(day),
+        getGoalsOrDefaults(),
+        getAllWorkouts(),
+        getActiveSleepLog(),
+        getAllSleepLogs(),
+        getAllWeightLogs(),
+        getTodayEnergyCheck(day),
+      ]);
+      setStepDay(sd);
+      setGoals(g);
+      setWorkouts(wo.filter((w) => w.localDate === day));
+      setActiveSleep(actS);
+      setSleepLogs(allS.filter((s) => s.durationMin > 0));
+      setWeights(wl);
+      setEnergy(en);
+    } finally {
+      setLoading(false);
     }
-
-    // Yesterday's metrics for next-day correlation
-    if (yestMetrics) {
-      setYesterdaySleepMins(yestMetrics.sleepMinutes ?? 0);
-      setYesterdayScreenTime(yestMetrics.screenTime ?? 0);
-    }
-
-    if (goalKg != null) setGoalWeightState(goalKg);
-
-    const latestW = weights7.find((w) => w.date === day);
-    if (latestW) setWeightKg(latestW.kg);
-    setWeightsHistory(weights7);
-
-    // 4. Build 9-day horizontal bar chart array with REAL Firestore data (NO HARDCODED/RANDOM NUMBERS)
-    const daysArr: { date: string; dayNum: number; steps: number }[] = [];
-    const mByDate: Record<string, Metrics> = {};
-
-    for (let i = 5; i >= -3; i--) {
-      const d = addDays(day, -i);
-      const dayNum = parseInt(d.slice(8, 10), 10);
-      let s = 0;
-      if (d === day) {
-        s = currentSteps;
-        if (todayMetrics) {
-          mByDate[d] = { ...todayMetrics, steps: currentSteps };
-        }
-      } else if (i > 0) {
-        // Query real past metrics
-        const m = await getMetrics(d);
-        if (m) {
-          mByDate[d] = m;
-          s = m.steps ?? 0;
-        }
-      }
-      daysArr.push({ date: d, dayNum, steps: s });
-    }
-    setMetricsByDate(mByDate);
-    setChartDays(daysArr);
   }, [day]);
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      void load();
+      let raf = 0;
+      let cancelled = false;
+      void AccessibilityInfo.isReduceMotionEnabled()
+        .then((reduced) => {
+          if (cancelled) return;
+          if (reduced) {
+            setK(1);
+            return;
+          }
+          const start = Date.now();
+          const tick = () => {
+            if (cancelled) return;
+            const u = Math.min(1, (Date.now() - start) / 1000);
+            setK(1 - Math.pow(1 - u, 3));
+            if (u < 1) raf = requestAnimationFrame(tick);
+          };
+          raf = requestAnimationFrame(tick);
+        })
+        .catch(() => setK(1));
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(raf);
+      };
     }, [load]),
   );
 
-  // Live pedometer subscription
-  useEffect(() => {
-    if (Platform.OS === "web") return;
-    const sub = subscribeLivePedometer((delta) => {
-      setSteps((prev) => {
-        const next = prev + delta;
-        saveDailySteps(next, day);
-        saveMetrics({ date: day, steps: next }).catch(() => { });
-        return next;
-      });
-    });
-    return () => sub.remove();
-  }, [day]);
-
-  // Is viewing today or a historical date
-  const isViewingToday = selectedDayISO === day;
-
-  const selectedDateLabel = useMemo(() => {
-    const d = new Date(selectedDayISO + "T12:00:00");
-    return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-  }, [selectedDayISO]);
-
-  // Unified metrics for the selected active day (supports clicking any bar)
-  const activeDayMetrics = useMemo(() => {
-    if (isViewingToday) {
-      return {
-        steps,
-        waterGlasses,
-        sleepMinutes,
-        bedTime,
-        wakeTime,
-        weightKg,
-        heightCm,
-        walkMinutes,
-        workoutMinutes,
-        stretchingMinutes,
-        outdoorMinutes,
-        energyRating,
-        moodRating,
-      };
-    }
-    const m = metricsByDate[selectedDayISO];
-    const chartDay = chartDays.find((c) => c.date === selectedDayISO);
-    return {
-      steps: m?.steps ?? (chartDay?.steps ?? 0),
-      waterGlasses: m?.waterGlasses ?? 0,
-      sleepMinutes: m?.sleepMinutes ?? 0,
-      bedTime: m?.bedTime ?? "23:00",
-      wakeTime: m?.wakeTime ?? "07:00",
-      weightKg: m?.weightKg ?? weightKg,
-      heightCm: m?.heightCm ?? heightCm,
-      walkMinutes: m?.walkMinutes ?? 0,
-      workoutMinutes: m?.workoutMinutes ?? 0,
-      stretchingMinutes: m?.stretchingMinutes ?? 0,
-      outdoorMinutes: m?.outdoorMinutes ?? 0,
-      energyRating: m?.energyRating ?? null,
-      moodRating: m?.moodRating ?? null,
-    };
-  }, [
-    isViewingToday,
-    selectedDayISO,
-    metricsByDate,
-    chartDays,
-    steps,
-    waterGlasses,
-    sleepMinutes,
-    bedTime,
-    wakeTime,
-    weightKg,
-    heightCm,
-    walkMinutes,
-    workoutMinutes,
-    stretchingMinutes,
-    outdoorMinutes,
-    energyRating,
-    moodRating,
-  ]);
-
-  // Derived step metrics for active day
-  const activeStepMetrics: StepMetricsSummary = useMemo(() => {
-    return computeStepMetrics(activeDayMetrics.steps, stepGoal);
-  }, [activeDayMetrics.steps, stepGoal]);
-
-  // Calories: burned from active day's steps + workout minutes + walk minutes
-  const totalCaloriesKcal = useMemo(() => {
-    const fromSteps = Math.round(activeDayMetrics.steps * 0.04);
-    const fromWorkouts = Math.round(activeDayMetrics.workoutMinutes * 7.5);
-    const fromWalk = Math.round(activeDayMetrics.walkMinutes * 4.2);
-    return Math.max(fromSteps + fromWorkouts + fromWalk, activeStepMetrics.caloriesKcal);
-  }, [activeDayMetrics.steps, activeDayMetrics.workoutMinutes, activeDayMetrics.walkMinutes, activeStepMetrics.caloriesKcal]);
-
-  // Calories ring percentage (based on target 2,500 kcal)
-  const caloriesPct = useMemo(() => {
-    const target = 2500;
-    return Math.min(100, Math.round((totalCaloriesKcal / target) * 100));
-  }, [totalCaloriesKcal]);
-
-  // Water ring percentage (based on target 2,000 ml)
-  const waterMl = activeDayMetrics.waterGlasses * GLASS_ML;
-  const waterTargetMl = DEFAULT_GLASS_TARGET * GLASS_ML;
-  const waterPct = Math.min(100, Math.round((waterMl / waterTargetMl) * 100));
-
-  // Sleep formatted
-  const sleepHours = (activeDayMetrics.sleepMinutes / 60).toFixed(2);
-  const sleepFormatted = useMemo(() => {
-    const h = Math.floor(activeDayMetrics.sleepMinutes / 60);
-    const m = activeDayMetrics.sleepMinutes % 60;
-    return `${h}h ${m}m`;
-  }, [activeDayMetrics.sleepMinutes]);
-
-  // BMI Info
-  const bmiInfo = useMemo(() => {
-    if (!weightKg || !heightCm || heightCm <= 0) return null;
-    const m = heightCm / 100;
-    const val = parseFloat((weightKg / (m * m)).toFixed(1));
-    let label = "Normal";
-    let color = "#10B981";
-    if (val < 18.5) {
-      label = "Underweight";
-      color = "#F59E0B";
-    } else if (val >= 25 && val < 30) {
-      label = "Overweight";
-      color = "#F59E0B";
-    } else if (val >= 30) {
-      label = "Obese";
-      color = "#EF4444";
-    }
-    return { val, label, color };
-  }, [weightKg, heightCm]);
-
-  // Next-day energy score computation
-  const energyComposite = useMemo(() => {
-    return computeEnergyScore({
-      steps,
-      exerciseMinutes: workoutMinutes + walkMinutes,
-      sleepMinutes: yesterdaySleepMins > 0 ? yesterdaySleepMins : sleepMinutes,
-      screenTimeMinutes: yesterdayScreenTime > 0 ? Math.round(yesterdayScreenTime / 60) : 120,
-    });
-  }, [steps, workoutMinutes, walkMinutes, yesterdaySleepMins, sleepMinutes, yesterdayScreenTime]);
-
-  // Correlation insight message
-  const correlationInsight = useMemo(() => {
-    const yestSleepHours = yesterdaySleepMins > 0 ? (yesterdaySleepMins / 60).toFixed(1) : null;
-    const yestScreenHours = yesterdayScreenTime > 0 ? (yesterdayScreenTime / 3600).toFixed(1) : null;
-
-    if (yestSleepHours && parseFloat(yestSleepHours) < 6.0) {
-      return `Rest deficit detected: Under 6h sleep yesterday (${yestSleepHours}h) reduced today's morning cognitive drive. Prioritize 15m outdoor sunlight and an earlier bedtime tonight.`;
-    }
-    if (yestScreenHours && parseFloat(yestScreenHours) > 4.5) {
-      return `Screen fatigue alert: High screen time yesterday (${yestScreenHours}h) overstimulated dopamine loops. Gentle stretching and hydration will elevate today's focus.`;
-    }
-    if (yestSleepHours && parseFloat(yestSleepHours) >= 7.0) {
-      return `Optimal recovery cycle: ${yestSleepHours}h sleep yesterday boosted today's energy score to ${energyComposite.score}%. Your body is primed for deep work and fitness.`;
-    }
-    return `Consistent sleep timing (bed by ${bedTime}, wake by ${wakeTime}) keeps your circadian rhythm in peak synchronization.`;
-  }, [yesterdaySleepMins, yesterdayScreenTime, bedTime, wakeTime, energyComposite.score]);
-
-  // Handlers
-  const handleAddGlass = async () => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    const next = await addWaterGlass(day);
-    setWaterGlasses(next);
-    await saveMetrics({ date: day, waterGlasses: next });
+  const handleEnergy = async (level: EnergyCheckLevel) => {
+    Haptics.selectionAsync().catch(() => {});
+    setEnergy(level);
+    await saveEnergyCheck(level, day);
   };
 
-  const handleRemoveGlass = async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const next = await removeWaterGlass(day);
-    setWaterGlasses(next);
-    await saveMetrics({ date: day, waterGlasses: next });
-  };
+  const dateTitle = useMemo(
+    () =>
+      new Date().toLocaleDateString("en-GB", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+      }),
+    [],
+  );
 
-  const handleToggleWaterReminder = async (enabled: boolean) => {
-    Haptics.notificationAsync(
-      enabled
-        ? Haptics.NotificationFeedbackType.Success
-        : Haptics.NotificationFeedbackType.Warning,
+  const minLeft = calculateWalkMinutesLeft(stepDay.steps, goals.stepsGoal);
+  const stepsLeft = Math.max(0, goals.stepsGoal - stepDay.steps);
+  const stepsPct =
+    goals.stepsGoal > 0 ? Math.min(1, stepDay.steps / goals.stepsGoal) : 0;
+
+  const hasWorkoutToday = workouts.length > 0;
+  const todayWorkoutMin = workouts.reduce((s, w) => s + w.minutes, 0);
+  const todayWorkoutKcal = workouts.reduce((s, w) => s + w.kcal, 0);
+
+  const lastSleep = sleepLogs[0] ?? null;
+  const recent7Sleep = useMemo(() => sleepLogs.slice(0, 7).reverse(), [sleepLogs]);
+  const shortNightCount = recent7Sleep.filter(
+    (s) => s.durationMin < SHORT_SLEEP_THRESHOLD_MIN,
+  ).length;
+
+  const latestWeight = weights[weights.length - 1]?.kg ?? goals.weightKg;
+  const recentWeights = useMemo(() => weights.slice(-7), [weights]);
+  const weightDeltaSummary = useMemo(() => {
+    if (weights.length < 2) return `Goal ${goals.goalKg} kg`;
+    const first = weights[0];
+    const last = weights[weights.length - 1];
+    const diff = Math.round((last.kg - first.kg) * 10) / 10;
+    const days = Math.max(
+      1,
+      Math.round(
+        (new Date(last.localDate + "T12:00:00").getTime() -
+          new Date(first.localDate + "T12:00:00").getTime()) /
+          86_400_000,
+      ),
     );
-    setHourlyWaterReminder(enabled);
-    const success = await setWaterHourlyReminderEnabled(enabled);
-    if (enabled && !success) {
-      setHourlyWaterReminder(false);
-      Alert.alert(
-        "Notifications Disabled",
-        "Please enable notification permissions in your phone settings to receive hourly water reminders.",
-      );
+    const weeks = Math.max(1, Math.round(days / 7));
+    const sign = diff > 0 ? "+" : diff < 0 ? "−" : "";
+    return `${sign}${Math.abs(diff).toFixed(1)} kg in ${weeks} ${weeks === 1 ? "week" : "weeks"}`;
+  }, [weights, goals.goalKg]);
+
+  const weightSparkPoints = useMemo(() => {
+    if (recentWeights.length < 2) {
+      return { pts: "6,30 121,30", endX: 121, endY: 30 };
     }
-  };
-
-  const handleSetEnergy = async (level: EnergyLevel) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setEnergyRating(level);
-    await saveMetrics({ date: day, energyRating: level });
-  };
-
-  const handleSetMood = async (m: MoodState) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setMoodRating(m);
-    await saveMetrics({ date: day, moodRating: m });
-  };
-
-  const handleAddMovementMinutes = async (type: "walk" | "workout" | "stretch" | "outdoor", mins: number) => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    if (type === "walk") {
-      const next = walkMinutes + mins;
-      setWalkMinutes(next);
-      await saveMetrics({ date: day, walkMinutes: next });
-    } else if (type === "workout") {
-      const next = workoutMinutes + mins;
-      setWorkoutMinutes(next);
-      await saveMetrics({ date: day, workoutMinutes: next });
-    } else if (type === "stretch") {
-      const next = stretchingMinutes + mins;
-      setStretchingMinutes(next);
-      await saveMetrics({ date: day, stretchingMinutes: next });
-    } else if (type === "outdoor") {
-      const next = outdoorMinutes + mins;
-      setOutdoorMinutes(next);
-      await saveMetrics({ date: day, outdoorMinutes: next });
-    }
-  };
-
-  const handleSaveWeight = async () => {
-    const w = parseFloat(weightInput.replace(",", "."));
-    const g = parseFloat(goalInput.replace(",", "."));
-    if (!Number.isNaN(w) && w > 0) {
-      setWeightKg(w);
-      await logBodyWeight(day, w);
-      await saveMetrics({ weightKg: w, date: day });
-    }
-    if (!Number.isNaN(g) && g > 0) {
-      setGoalWeightState(g);
-      await setGoalWeightKg(g);
-    }
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setWeightModal(false);
-    load();
-  };
-
-  const handleSaveHeight = async () => {
-    const h = parseFloat(heightInput.replace(",", "."));
-    if (!Number.isNaN(h) && h > 0) {
-      setHeightCm(h);
-      await saveMetrics({ heightCm: h, date: day });
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    }
-    setHeightModal(false);
-  };
-
-  const handleSaveSleep = async () => {
-    const h = parseInt(sleepHoursInput, 10) || 0;
-    const m = parseInt(sleepMinutesInput, 10) || 0;
-    const totalMin = h * 60 + m;
-    setSleepMinutes(totalMin);
-    setBedTime(bedTimeInput);
-    setWakeTime(wakeTimeInput);
-    await saveMetrics({
-      sleepMinutes: totalMin,
-      bedTime: bedTimeInput,
-      wakeTime: wakeTimeInput,
-      date: day,
+    const vals = recentWeights.map((w) => w.kg);
+    const minW = Math.min(...vals);
+    const maxW = Math.max(...vals);
+    const span = Math.max(0.5, maxW - minW);
+    const coords = recentWeights.map((w, i) => {
+      const x = 6 + (i / (recentWeights.length - 1)) * 115;
+      const y = 40 - ((w.kg - minW) / span) * 28;
+      return { x, y };
     });
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setSleepModal(false);
-  };
+    return {
+      pts: coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" "),
+      endX: coords[coords.length - 1].x,
+      endY: coords[coords.length - 1].y,
+    };
+  }, [recentWeights]);
 
-  const maxStepsInChart = Math.max(...chartDays.map((c) => c.steps), stepGoal, 1);
+  // Exact prototype coach line reaction to energy & sleep
+  const coachLine = useMemo(() => {
+    if (energy === "low") {
+      return "Low is fine. Keep the gym light today, 25 minutes is enough.";
+    }
+    if (lastSleep && lastSleep.durationMin < SHORT_SLEEP_THRESHOLD_MIN) {
+      return `You slept ${formatSpacedSleep(lastSleep.durationMin)}. Keep intensity steady and hydrate well.`;
+    }
+    if (lastSleep) {
+      return `You slept ${formatSpacedSleep(lastSleep.durationMin)}. Good day for a heavier session.`;
+    }
+    return "Track your steps, workout, and sleep tonight to get tailored coaching.";
+  }, [energy, lastSleep]);
+
+  if (loading) {
+    return (
+      <View style={styles.loaderRoot}>
+        <HabitLoader size={120} />
+      </View>
+    );
+  }
 
   return (
-    <View style={{ flex: 1, backgroundColor: t.background }}>
-      {/* ─── Top Header ─────────────────────────────────────── */}
-      <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
+    <View style={[styles.root, { paddingTop: insets.top + 8 }]}>
+      {/* Prototype Header: Date eyebrow + H1 Fitness + Right Bell */}
+      <View style={styles.header}>
+        <Pressable
+          onPress={() => navigation.openDrawer()}
+          hitSlop={10}
+          style={styles.menuBtn}
+          accessibilityLabel="Open navigation menu"
+        >
+          <Ionicons name="menu" size={20} color={HEALTH_COLORS.ink} />
+        </Pressable>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.dateEyebrow}>{dateTitle}</Text>
+          <Text style={styles.pageTitle}>Fitness</Text>
+        </View>
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            navigation.openDrawer();
+            router.push("/healthReminders" as any);
           }}
-          hitSlop={12}
-          style={styles.menuButton}
+          style={styles.bellBtn}
+          accessibilityLabel="Reminders"
         >
-          <PlatformSymbol
-            ios="line.3.horizontal"
-            material="menu"
-            tintColor={t.textPrimary}
-            size={22}
-          />
-        </Pressable>
-        <Heading variant="title3">Physical Health & Energy</Heading>
-        <Pressable
-          onPress={() => {
-            setStepGoalInput(String(stepGoal));
-            setStepGoalModal(true);
-          }}
-          hitSlop={12}
-          style={[styles.headerIconBtn, { backgroundColor: t.card }]}
-        >
-          <PlatformSymbol
-            ios="target"
-            material="track-changes"
-            tintColor={t.accent}
-            size={18}
-          />
+          <Ionicons name="notifications-outline" size={21} color={HEALTH_COLORS.ink} />
         </Pressable>
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={styles.scroll}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
-        {/* ─── 1. Top Steps Card (Matching Dribbble Design) ──── */}
-        <Animated.View entering={FadeIn.duration(300)}>
-          <Card style={styles.topStepsCard}>
-            {/* Steps Title & Month Selector */}
-            <View style={styles.stepsCardHeader}>
-              <View style={styles.stepsTitleLeft}>
-                <PlatformSymbol
-                  ios="leaf.fill"
-                  material="eco"
-                  tintColor="#10B981"
-                  size={20}
-                />
-                <Heading variant="title3" style={{ marginLeft: 6, fontWeight: "700" }}>
-                  Steps
-                </Heading>
-              </View>
-
-              <Pressable
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  Alert.alert("Current Month", `Tracking vitals for ${currentMonthLabel}.`);
-                }}
-                style={styles.monthSelector}
-              >
-                <Body variant="bodyMedium" color={t.textSecondary} style={{ fontWeight: "600" }}>
-                  {currentMonthLabel}
-                </Body>
-                <PlatformSymbol
-                  ios="chevron.down"
-                  material="keyboard-arrow-down"
-                  tintColor={t.textMuted}
-                  size={16}
-                />
-              </Pressable>
+        {/* 1. Steps Hero Card (Full WalkScene + Steps Overlay + Horizontal Green Bar) */}
+        <Pressable
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            router.push("/fitSteps" as any);
+          }}
+          style={({ pressed }) => [styles.stepsCard, pressed && { opacity: 0.96 }]}
+        >
+          <View style={{ position: "relative" }}>
+            <WalkSceneFigure height={244} clear animated foot={8} size={0.9} />
+            <View style={styles.stepsOverlay} pointerEvents="none">
+              <Text style={styles.stepsBig}>
+                {Math.round(stepDay.steps * k).toLocaleString()}
+              </Text>
+              <Text style={styles.stepsGoalSub}>
+                of {goals.stepsGoal.toLocaleString()} steps
+              </Text>
             </View>
+          </View>
 
-            {/* Metrics Figures Row (e.g. 3,680 steps | 4.29 km) */}
-            <View style={styles.stepsNumbersRow}>
-              <View style={styles.stepNumCol}>
-                <Heading variant="title1" style={styles.boldFigure}>
-                  {activeDayMetrics.steps.toLocaleString()}
-                </Heading>
-                <Caption variant="caption1" color={t.textMuted} style={styles.figureUnit}>
-                  steps
-                </Caption>
-              </View>
-
-              <View style={styles.stepNumCol}>
-                <Heading variant="title1" style={styles.boldFigure}>
-                  {activeStepMetrics.distanceKm}
-                </Heading>
-                <Caption variant="caption1" color={t.textMuted} style={styles.figureUnit}>
-                  km
-                </Caption>
-              </View>
+          <View style={styles.stepsFoot}>
+            <View style={styles.stepsTrack}>
+              <View
+                style={[
+                  styles.stepsFill,
+                  { width: `${Math.max(2, stepsPct * k * 100)}%` },
+                ]}
+              />
             </View>
+            <Text style={styles.stepsRemaining}>
+              {stepsLeft === 0
+                ? "Daily step goal reached!"
+                : `${stepsLeft.toLocaleString()} to go, about ${minLeft} minutes of walking`}
+            </Text>
+          </View>
+        </Pressable>
 
-            {/* Horizontal Date Bar Chart with Centered Floating Pill */}
-            <View style={styles.dateBarChartContainer}>
-              {chartDays.map((item) => {
-                const isSelected = item.date === selectedDayISO;
-                const isToday = item.date === day;
-                const heightPct = Math.max(16, Math.min(100, Math.round((item.steps / maxStepsInChart) * 100)));
+        {/* 2. Dark #1D1D42 Gym / Workout Card */}
+        <View style={styles.gymCard}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.gymEyebrow}>Today, 5:30 PM</Text>
+            <Text style={styles.gymTitle}>
+              {hasWorkoutToday ? "Session done" : "Gym, 45 minutes"}
+            </Text>
+            <Text style={styles.gymSub}>
+              {hasWorkoutToday
+                ? `${todayWorkoutMin} min, about ${todayWorkoutKcal} kcal`
+                : "Coffee at 5:00 first"}
+            </Text>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                router.push("/fitWorkout" as any);
+              }}
+              style={({ pressed }) => [
+                styles.startPill,
+                pressed && { opacity: 0.88 },
+              ]}
+            >
+              <Text style={styles.startPillText}>
+                {hasWorkoutToday ? "Start another" : "Start now"}
+              </Text>
+            </Pressable>
+          </View>
 
+          <FitAthleteFigure move="curl" width={136} height={152} bare />
+        </View>
+
+        {/* 3. 2-Column Sleep & Weight Cards */}
+        <View style={styles.gridRow}>
+          {/* Sleep Card with Mini 7-Bar SVG Chart */}
+          <Pressable
+            onPress={() => router.push("/fitSleep" as any)}
+            style={({ pressed }) => [styles.halfCard, pressed && { opacity: 0.94 }]}
+          >
+            <View style={styles.cardTopRow}>
+              <Ionicons name="moon-outline" size={16} color="#3a2f8f" />
+              <Text style={[styles.halfEyebrow, { color: "#3a2f8f" }]}>Sleep</Text>
+            </View>
+            <Text style={styles.halfVal} numberOfLines={1}>
+              {activeSleep
+                ? "Sleeping..."
+                : lastSleep
+                  ? formatSpacedSleep(lastSleep.durationMin)
+                  : "0 h"}
+            </Text>
+
+            <Svg width="100%" height={50} viewBox="0 0 126 50">
+              <Line
+                x1={0}
+                y1={13}
+                x2={126}
+                y2={13}
+                stroke="#b4bac9"
+                strokeWidth={1.5}
+                strokeDasharray="3 4"
+              />
+              {Array.from({ length: 7 }).map((_, idx) => {
+                const log = recent7Sleep[idx - Math.max(0, 7 - recent7Sleep.length)];
+                const x = 9 + idx * 18;
+                if (!log) {
+                  return (
+                    <Line
+                      key={idx}
+                      x1={x}
+                      y1={44}
+                      x2={x}
+                      y2={38}
+                      stroke="#e3e7f0"
+                      strokeWidth={11}
+                      strokeLinecap="round"
+                    />
+                  );
+                }
+                const hrs = log.durationMin / 60;
+                const topY = Math.max(8, Math.min(40, 46 - hrs * 4.7));
+                const col =
+                  log.durationMin < SHORT_SLEEP_THRESHOLD_MIN
+                    ? "#f0a020"
+                    : "#5b4fd6";
                 return (
-                  <Pressable
-                    key={item.date}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      setSelectedDayISO(item.date);
-                    }}
-                    style={styles.dateBarCol}
-                  >
-                    {/* Floating Pill on Active / Selected Day */}
-                    {isSelected && (
-                      <View style={styles.floatingPillBadge}>
-                        <Caption variant="caption2" color="#fff" style={{ fontWeight: "800", fontSize: 10 }}>
-                          {item.steps > 0 ? item.steps.toLocaleString() : "0"}
-                        </Caption>
-                      </View>
-                    )}
-
-                    {/* Bar Cylinder */}
-                    <View style={[styles.barCylinderTrack, { backgroundColor: isSelected ? "#10B98122" : t.border + "33" }]}>
-                      <View
-                        style={[
-                          styles.barCylinderFill,
-                          {
-                            height: `${heightPct}%`,
-                            backgroundColor: isSelected ? "#10B981" : "#10B98155",
-                          },
-                        ]}
-                      />
-                    </View>
-
-                    {/* Day number */}
-                    <Caption
-                      variant="caption2"
-                      color={isSelected ? "#10B981" : t.textMuted}
-                      style={[
-                        styles.dayNumberLabel,
-                        isSelected && { fontWeight: "800", color: "#10B981" },
-                      ]}
-                    >
-                      {item.dayNum}
-                    </Caption>
-                  </Pressable>
+                  <Line
+                    key={idx}
+                    x1={x}
+                    y1={44}
+                    x2={x}
+                    y2={topY}
+                    stroke={col}
+                    strokeWidth={11}
+                    strokeLinecap="round"
+                  />
                 );
               })}
-            </View>
+            </Svg>
 
-            {/* Active Date Context Banner if viewing historical day (replaces manual walk log) */}
-            {!isViewingToday && (
-              <View style={[styles.historicalBanner, { backgroundColor: t.background }]}>
-                <PlatformSymbol ios="calendar" material="event" tintColor="#10B981" size={14} />
-                <Caption variant="caption2" color="#10B981" style={{ fontWeight: "700", marginLeft: 6, flex: 1 }}>
-                  Viewing {selectedDateLabel}
-                </Caption>
+            <Text style={styles.halfFoot} numberOfLines={1}>
+              {activeSleep
+                ? "Tap when awake"
+                : recent7Sleep.length > 0
+                  ? `${shortNightCount} short ${shortNightCount === 1 ? "night" : "nights"} in 7`
+                  : "Tap to log sleep"}
+            </Text>
+          </Pressable>
+
+          {/* Weight Card with Mini Green Sparkline + End Dot */}
+          <Pressable
+            onPress={() => router.push("/fitWeight" as any)}
+            style={({ pressed }) => [styles.halfCard, pressed && { opacity: 0.94 }]}
+          >
+            <View style={styles.cardTopRow}>
+              <Ionicons name="scale-outline" size={16} color="#0a6b50" />
+              <Text style={[styles.halfEyebrow, { color: "#0a6b50" }]}>Weight</Text>
+            </View>
+            <Text style={styles.halfVal} numberOfLines={1}>
+              {latestWeight.toFixed(1)} kg
+            </Text>
+
+            <Svg width="100%" height={50} viewBox="0 0 126 50">
+              <Polyline
+                points={weightSparkPoints.pts}
+                fill="none"
+                stroke="#069166"
+                strokeWidth={3.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <Circle
+                cx={weightSparkPoints.endX}
+                cy={weightSparkPoints.endY}
+                r={6}
+                fill="#069166"
+                stroke="#ffffff"
+                strokeWidth={2.5}
+              />
+            </Svg>
+
+            <Text style={styles.halfFoot} numberOfLines={1}>
+              {weightDeltaSummary}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* 4. Energy Card (3 SVG Battery Tiles, Indigo #4f3eef active) */}
+        <View style={styles.energyCard}>
+          <Text style={styles.energyTitle}>How&apos;s your energy?</Text>
+          <View style={styles.energyGrid}>
+            {(
+              [
+                { key: "low", label: "Low", fill: 11 },
+                { key: "okay", label: "Okay", fill: 22 },
+                { key: "full", label: "Full", fill: 34 },
+              ] as const
+            ).map((opt) => {
+              const selected = energy === opt.key;
+              return (
                 <Pressable
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setSelectedDayISO(day);
-                  }}
-                  style={styles.returnTodayBtn}
+                  key={opt.key}
+                  onPress={() => handleEnergy(opt.key)}
+                  style={[
+                    styles.energyTile,
+                    selected && styles.energyTileActive,
+                  ]}
                 >
-                  <Caption variant="caption2" color="#fff" style={{ fontWeight: "700" }}>
-                    Return to Today
-                  </Caption>
+                  <BatteryTileIcon fillWidth={opt.fill} selected={selected} />
+                  <Text
+                    style={[
+                      styles.energyTileText,
+                      selected && { color: "#ffffff" },
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
                 </Pressable>
-              </View>
-            )}
-          </Card>
-        </Animated.View>
-
-        {/* ─── 2. 2x2 Vital Grid (Matching Dribbble Layout) ───── */}
-        <Animated.View entering={FadeInDown.delay(100).duration(300)}>
-          <View style={styles.vitals2x2Grid}>
-            {/* Card 1: Calories */}
-            <Card style={styles.vitalGridCard}>
-              <View style={styles.vitalCardHeaderRow}>
-                <View style={styles.vitalCardTitleRow}>
-                  <PlatformSymbol
-                    ios="flame.fill"
-                    material="whatshot"
-                    tintColor="#F97316"
-                    size={18}
-                  />
-                  <Body variant="bodyMedium" style={{ fontWeight: "700", marginLeft: 6 }}>
-                    Calories
-                  </Body>
-                </View>
-              </View>
-
-              <View style={styles.vitalCardContentRow}>
-                <View>
-                  <Heading variant="title1" style={styles.boldVitalFigure}>
-                    {totalCaloriesKcal.toLocaleString()}
-                  </Heading>
-                  <Caption variant="caption1" color={t.textMuted}>
-                    kcal
-                  </Caption>
-                </View>
-
-                {/* Circular Progress Arc */}
-                <View style={[styles.progressRingCircle, { borderColor: "#F9731633" }]}>
-                  <View
-                    style={[
-                      styles.progressRingArcFill,
-                      {
-                        borderColor: "#F97316",
-                        borderTopColor: "transparent",
-                        borderLeftColor: "transparent",
-                        transform: [{ rotate: `${Math.min(360, caloriesPct * 3.6)}deg` }],
-                      },
-                    ]}
-                  />
-                  <Caption variant="caption2" color="#F97316" style={{ fontWeight: "800", fontSize: 10 }}>
-                    {caloriesPct}%
-                  </Caption>
-                </View>
-              </View>
-            </Card>
-
-            {/* Card 2: Water */}
-            <Card style={styles.vitalGridCard}>
-              <View style={styles.vitalCardHeaderRow}>
-                <View style={styles.vitalCardTitleRow}>
-                  <PlatformSymbol
-                    ios="drop.fill"
-                    material="water-drop"
-                    tintColor="#0EA5E9"
-                    size={18}
-                  />
-                  <Body variant="bodyMedium" style={{ fontWeight: "700", marginLeft: 6 }}>
-                    Water
-                  </Body>
-                </View>
-              </View>
-
-              <View style={styles.vitalCardContentRow}>
-                <View>
-                  <Heading variant="title1" style={styles.boldVitalFigure}>
-                    {waterMl.toLocaleString()}
-                  </Heading>
-                  <Caption variant="caption1" color={t.textMuted}>
-                    ml
-                  </Caption>
-                </View>
-
-                {/* Circular Progress Arc */}
-                <View style={[styles.progressRingCircle, { borderColor: "#0EA5E933" }]}>
-                  <View
-                    style={[
-                      styles.progressRingArcFill,
-                      {
-                        borderColor: "#0EA5E9",
-                        borderTopColor: "transparent",
-                        borderLeftColor: "transparent",
-                        transform: [{ rotate: `${Math.min(360, waterPct * 3.6)}deg` }],
-                      },
-                    ]}
-                  />
-                  <Caption variant="caption2" color="#0EA5E9" style={{ fontWeight: "800", fontSize: 10 }}>
-                    {waterPct}%
-                  </Caption>
-                </View>
-              </View>
-
-              {/* 1-tap +250ml action when today, or glasses count when viewing history */}
-              {isViewingToday ? (
-                <View style={styles.waterQuickAddRow}>
-                  <Pressable
-                    onPress={handleRemoveGlass}
-                    disabled={waterGlasses <= 0}
-                    style={[styles.waterMiniBtn, { opacity: waterGlasses <= 0 ? 0.3 : 1 }]}
-                  >
-                    <Caption variant="caption2" color={t.textMuted}>-</Caption>
-                  </Pressable>
-                  <Pressable
-                    onPress={handleAddGlass}
-                    style={[styles.waterPlusBtn, { backgroundColor: "#0EA5E9" }]}
-                  >
-                    <PlatformSymbol ios="plus" material="add" tintColor="#fff" size={12} />
-                    <Caption variant="caption2" color="#fff" style={{ fontWeight: "700", marginLeft: 2 }}>
-                      +250ml
-                    </Caption>
-                  </Pressable>
-                </View>
-              ) : (
-                <View style={styles.waterHistoricalRow}>
-                  <Caption variant="caption2" color={t.textMuted}>
-                    {activeDayMetrics.waterGlasses} glasses ({waterMl}ml)
-                  </Caption>
-                </View>
-              )}
-            </Card>
-
-            {/* Card 3: Sleep */}
-            <Card style={styles.vitalGridCard}>
-              <Pressable
-                onPress={() => {
-                  const h = Math.floor(sleepMinutes / 60);
-                  const m = sleepMinutes % 60;
-                  setSleepHoursInput(h > 0 ? String(h) : "7");
-                  setSleepMinutesInput(m > 0 ? String(m) : "30");
-                  setBedTimeInput(bedTime);
-                  setWakeTimeInput(wakeTime);
-                  setSleepModal(true);
-                }}
-              >
-                <View style={styles.vitalCardHeaderRow}>
-                  <View style={styles.vitalCardTitleRow}>
-                    <PlatformSymbol
-                      ios="moon.stars.fill"
-                      material="bedtime"
-                      tintColor="#F59E0B"
-                      size={18}
-                    />
-                    <Body variant="bodyMedium" style={{ fontWeight: "700", marginLeft: 6 }}>
-                      Sleep
-                    </Body>
-                  </View>
-                  <PlatformSymbol
-                    ios="pencil"
-                    material="edit"
-                    tintColor={t.textMuted}
-                    size={13}
-                  />
-                </View>
-
-                <View style={styles.vitalCardContentRow}>
-                  <View>
-                    <Heading variant="title1" style={styles.boldVitalFigure}>
-                      {activeDayMetrics.sleepMinutes > 0 ? sleepHours : "--"}
-                    </Heading>
-                    <Caption variant="caption1" color={t.textMuted}>
-                      hrs
-                    </Caption>
-                  </View>
-
-                  {/* Sleep Mini Bar Chart in Warm Amber */}
-                  <View style={styles.miniSleepBarsContainer}>
-                    <View style={[styles.sleepMiniBar, { height: 16, backgroundColor: "#F59E0B66" }]} />
-                    <View style={[styles.sleepMiniBar, { height: 26, backgroundColor: "#F59E0B99" }]} />
-                    <View style={[styles.sleepMiniBar, { height: 34, backgroundColor: "#F59E0B" }]} />
-                    <View style={[styles.sleepMiniBar, { height: 20, backgroundColor: "#F59E0B55" }]} />
-                  </View>
-                </View>
-
-                {/* Sleep & Wake Times */}
-                <View style={styles.sleepScheduleRow}>
-                  <Caption variant="caption2" color={t.textMuted}>
-                    🌙 {activeDayMetrics.bedTime} • ☀️ {activeDayMetrics.wakeTime}
-                  </Caption>
-                </View>
-              </Pressable>
-            </Card>
-
-            {/* Card 4: Weight */}
-            <Card style={styles.vitalGridCard}>
-              <Pressable
-                onPress={() => {
-                  setWeightInput(weightKg ? String(weightKg) : "");
-                  setGoalInput(goalWeightKg ? String(goalWeightKg) : "");
-                  setWeightModal(true);
-                }}
-              >
-                <View style={styles.vitalCardHeaderRow}>
-                  <View style={styles.vitalCardTitleRow}>
-                    <PlatformSymbol
-                      ios="figure.strengthtraining.traditional"
-                      material="fitness-center"
-                      tintColor="#10B981"
-                      size={18}
-                    />
-                    <Body variant="bodyMedium" style={{ fontWeight: "700", marginLeft: 6 }}>
-                      Weight
-                    </Body>
-                  </View>
-                  <PlatformSymbol
-                    ios="pencil"
-                    material="edit"
-                    tintColor={t.textMuted}
-                    size={13}
-                  />
-                </View>
-
-                <View style={styles.vitalCardContentRow}>
-                  <View>
-                    <Heading variant="title1" style={styles.boldVitalFigure}>
-                      {activeDayMetrics.weightKg ? activeDayMetrics.weightKg : "--"}
-                    </Heading>
-                    <Caption variant="caption1" color={t.textMuted}>
-                      kg
-                    </Caption>
-                  </View>
-
-                  {/* Green Sparkline Curve (CSS Wave representation) */}
-                  <View style={styles.sparklineContainer}>
-                    <View style={[styles.sparklinePoint, { bottom: 6, left: 2 }]} />
-                    <View style={[styles.sparklinePoint, { bottom: 12, left: 14 }]} />
-                    <View style={[styles.sparklinePoint, { bottom: 8, left: 26 }]} />
-                    <View style={[styles.sparklinePoint, { bottom: 22, left: 38 }]} />
-                    <View style={[styles.sparklinePoint, { bottom: 14, left: 50 }]} />
-                    <View style={[styles.sparklineLine, { borderColor: "#10B981" }]} />
-                  </View>
-                </View>
-
-                {/* BMI status pill */}
-                <View style={styles.bmiPillRow}>
-                  <Caption
-                    variant="caption2"
-                    color={bmiInfo?.color ?? "#10B981"}
-                    style={{ fontWeight: "700" }}
-                  >
-                    {bmiInfo ? `BMI ${bmiInfo.val} • ${bmiInfo.label}` : "Tap to set height/BMI"}
-                  </Caption>
-                </View>
-              </Pressable>
-            </Card>
+              );
+            })}
           </View>
-        </Animated.View>
+        </View>
 
-        {/* ─── 3. Movement & Outdoor Log (Milestone 4) ─────────── */}
-        <Animated.View entering={FadeInDown.delay(180).duration(300)}>
-          <Card style={styles.sectionCard}>
-            <View style={styles.sectionHeader}>
-              <Heading variant="title3">Movement & Outdoor Log</Heading>
-            </View>
-
-            <View style={styles.movementGrid}>
-              {/* Walking */}
-              <View style={[styles.movementItem, { backgroundColor: t.background }]}>
-                <View style={styles.movementItemTop}>
-                  <Caption variant="caption1" style={{ fontWeight: "700" }}>🚶 Walking</Caption>
-                  <Caption variant="caption2" color={t.accent} style={{ fontWeight: "700" }}>
-                    {activeDayMetrics.walkMinutes}m
-                  </Caption>
-                </View>
-                <View style={styles.movementActions}>
-                  <Pressable
-                    onPress={() => handleAddMovementMinutes("walk", 15)}
-                    style={[styles.movementAddBtn, { backgroundColor: t.card }]}
-                  >
-                    <Caption variant="caption2" color={t.accent}>+15m</Caption>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleAddMovementMinutes("walk", 30)}
-                    style={[styles.movementAddBtn, { backgroundColor: t.card }]}
-                  >
-                    <Caption variant="caption2" color={t.accent}>+30m</Caption>
-                  </Pressable>
-                </View>
-              </View>
-
-              {/* Workout / Gym */}
-              <View style={[styles.movementItem, { backgroundColor: t.background }]}>
-                <View style={styles.movementItemTop}>
-                  <Caption variant="caption1" style={{ fontWeight: "700" }}>🏋️ Workout</Caption>
-                  <Caption variant="caption2" color="#F97316" style={{ fontWeight: "700" }}>
-                    {activeDayMetrics.workoutMinutes}m
-                  </Caption>
-                </View>
-                <View style={styles.movementActions}>
-                  <Pressable
-                    onPress={() => handleAddMovementMinutes("workout", 15)}
-                    style={[styles.movementAddBtn, { backgroundColor: t.card }]}
-                  >
-                    <Caption variant="caption2" color="#F97316">+15m</Caption>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleAddMovementMinutes("workout", 45)}
-                    style={[styles.movementAddBtn, { backgroundColor: t.card }]}
-                  >
-                    <Caption variant="caption2" color="#F97316">+45m</Caption>
-                  </Pressable>
-                </View>
-              </View>
-
-              {/* Stretching */}
-              <View style={[styles.movementItem, { backgroundColor: t.background }]}>
-                <View style={styles.movementItemTop}>
-                  <Caption variant="caption1" style={{ fontWeight: "700" }}>🧘 Stretching</Caption>
-                  <Caption variant="caption2" color="#A78BFA" style={{ fontWeight: "700" }}>
-                    {activeDayMetrics.stretchingMinutes}m
-                  </Caption>
-                </View>
-                <View style={styles.movementActions}>
-                  <Pressable
-                    onPress={() => handleAddMovementMinutes("stretch", 10)}
-                    style={[styles.movementAddBtn, { backgroundColor: t.card }]}
-                  >
-                    <Caption variant="caption2" color="#A78BFA">+10m</Caption>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleAddMovementMinutes("stretch", 20)}
-                    style={[styles.movementAddBtn, { backgroundColor: t.card }]}
-                  >
-                    <Caption variant="caption2" color="#A78BFA">+20m</Caption>
-                  </Pressable>
-                </View>
-              </View>
-
-              {/* Outdoor Sunlight */}
-              <View style={[styles.movementItem, { backgroundColor: t.background }]}>
-                <View style={styles.movementItemTop}>
-                  <Caption variant="caption1" style={{ fontWeight: "700" }}>🌳 Sunlight</Caption>
-                  <Caption variant="caption2" color="#F59E0B" style={{ fontWeight: "700" }}>
-                    {activeDayMetrics.outdoorMinutes}m
-                  </Caption>
-                </View>
-                <View style={styles.movementActions}>
-                  <Pressable
-                    onPress={() => handleAddMovementMinutes("outdoor", 15)}
-                    style={[styles.movementAddBtn, { backgroundColor: t.card }]}
-                  >
-                    <Caption variant="caption2" color="#F59E0B">+15m</Caption>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleAddMovementMinutes("outdoor", 30)}
-                    style={[styles.movementAddBtn, { backgroundColor: t.card }]}
-                  >
-                    <Caption variant="caption2" color="#F59E0B">+30m</Caption>
-                  </Pressable>
-                </View>
-              </View>
-            </View>
-          </Card>
-        </Animated.View>
-
-        {/* ─── 4. Energy & Mood Daily Check-in (Milestone 4) ──── */}
-        <Animated.View entering={FadeInDown.delay(240).duration(300)}>
-          <Card style={styles.sectionCard}>
-            <View style={styles.sectionHeader}>
-              <Heading variant="title3">Daily Energy & Mood Check-in</Heading>
-            </View>
-
-            {/* Energy Selector */}
-            <View style={{ marginBottom: spacing.md }}>
-              <Caption variant="caption1" color={t.textSecondary} style={{ fontWeight: "700", marginBottom: 6 }}>
-                ⚡ ENERGY LEVEL
-              </Caption>
-              <View style={styles.checkinRow}>
-                {(["low", "medium", "high"] as EnergyLevel[]).map((lvl) => {
-                  const sel = energyRating === lvl;
-                  const labelMap = { low: "🔋 Low", medium: "⚡ Medium", high: "🔥 Peak" };
-                  return (
-                    <Pressable
-                      key={lvl}
-                      onPress={() => handleSetEnergy(lvl)}
-                      style={[
-                        styles.checkinChip,
-                        {
-                          backgroundColor: sel ? t.accent + "22" : t.background,
-                          borderColor: sel ? t.accent : t.border,
-                        },
-                      ]}
-                    >
-                      <Body
-                        variant="bodyMedium"
-                        color={sel ? t.accent : t.textPrimary}
-                        style={{ fontWeight: sel ? "700" : "500" }}
-                      >
-                        {labelMap[lvl]}
-                      </Body>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            {/* Mood Selector */}
-            <View>
-              <Caption variant="caption1" color={t.textSecondary} style={{ fontWeight: "700", marginBottom: 6 }}>
-                😊 MOOD STATE
-              </Caption>
-              <View style={styles.checkinRow}>
-                {(["great", "balanced", "stressed", "low"] as MoodState[]).map((m) => {
-                  const sel = moodRating === m;
-                  const labelMap = {
-                    great: "😄 Great",
-                    balanced: "🙂 Calm",
-                    stressed: "😰 Stressed",
-                    low: "😔 Low",
-                  };
-                  return (
-                    <Pressable
-                      key={m}
-                      onPress={() => handleSetMood(m)}
-                      style={[
-                        styles.checkinChip,
-                        {
-                          backgroundColor: sel ? "#10B98122" : t.background,
-                          borderColor: sel ? "#10B981" : t.border,
-                        },
-                      ]}
-                    >
-                      <Body
-                        variant="bodyMedium"
-                        color={sel ? "#10B981" : t.textPrimary}
-                        style={{ fontWeight: sel ? "700" : "500" }}
-                      >
-                        {labelMap[m]}
-                      </Body>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          </Card>
-        </Animated.View>
-
-        {/* ─── 5. Next-Day Correlation Card (Milestone 4) ──────── */}
-        <Animated.View entering={FadeInDown.delay(300).duration(300)}>
-          <Card style={[styles.sectionCard, { borderColor: t.accent + "55" }]}>
-            <View style={styles.sectionHeader}>
-              <View style={{ flexDirection: "row", alignItems: "center" }}>
-                <PlatformSymbol
-                  ios="waveform.path.ecg"
-                  material="insights"
-                  tintColor={t.accent}
-                  size={18}
-                />
-                <Heading variant="title3" style={{ marginLeft: 6 }}>
-                  Rest & Energy Correlation
-                </Heading>
-              </View>
-              <View style={[styles.scoreBadge, { backgroundColor: t.accent + "22" }]}>
-                <Caption variant="caption2" color={t.accent} style={{ fontWeight: "800" }}>
-                  SCORE: {energyComposite.score}/100
-                </Caption>
-              </View>
-            </View>
-
-            {/* Yesterday metrics comparison */}
-            <View style={styles.yesterdayMetricsRow}>
-              <View style={[styles.yestBox, { backgroundColor: t.background }]}>
-                <Caption variant="caption2" color={t.textMuted}>Yesterday Sleep</Caption>
-                <Heading variant="title3" color="#F59E0B" style={{ marginTop: 2 }}>
-                  {yesterdaySleepMins > 0
-                    ? `${Math.floor(yesterdaySleepMins / 60)}h ${yesterdaySleepMins % 60}m`
-                    : "7h 30m"}
-                </Heading>
-              </View>
-              <View style={[styles.yestBox, { backgroundColor: t.background }]}>
-                <Caption variant="caption2" color={t.textMuted}>Yesterday Screen</Caption>
-                <Heading variant="title3" color="#38BDF8" style={{ marginTop: 2 }}>
-                  {yesterdayScreenTime > 0
-                    ? `${(yesterdayScreenTime / 3600).toFixed(1)}h`
-                    : "2.4h"}
-                </Heading>
-              </View>
-              <View style={[styles.yestBox, { backgroundColor: t.background }]}>
-                <Caption variant="caption2" color={t.textMuted}>Today Energy</Caption>
-                <Heading variant="title3" color="#10B981" style={{ marginTop: 2 }}>
-                  {energyRating ? energyRating.toUpperCase() : "Balanced"}
-                </Heading>
-              </View>
-            </View>
-
-            {/* Physiological correlation insight message */}
-            <View style={[styles.correlationNotice, { backgroundColor: t.accent + "12" }]}>
-              <Body variant="bodyMedium" color={t.textPrimary} style={{ lineHeight: 20 }}>
-                {correlationInsight}
-              </Body>
-            </View>
-          </Card>
-        </Animated.View>
-
-        {/* ─── Hourly Water Reminder Bar ──────────────────────── */}
-        <Animated.View entering={FadeInDown.delay(360).duration(300)}>
-          <Card style={[styles.reminderCard, { backgroundColor: t.card }]}>
-            <View style={{ flex: 1 }}>
-              <Body variant="headline">Hourly Hydration Alert</Body>
-              <Caption variant="caption2" color={t.textMuted}>
-                Chimes every hour between 9 AM and 9 PM to log a 250ml glass of water.
-              </Caption>
-            </View>
-            <Switch
-              value={hourlyWaterReminder}
-              onValueChange={handleToggleWaterReminder}
-              trackColor={{ false: t.border, true: "#0EA5E9" }}
-              thumbColor="#fff"
-            />
-          </Card>
-        </Animated.View>
+        {/* 5. Coach Card (Live reaction to energy & sleep) */}
+        <Pressable
+          onPress={() => router.push("/healthCoachReport?source=fitness" as any)}
+          style={({ pressed }) => [styles.coachCard, pressed && { opacity: 0.94 }]}
+        >
+          <CoachFigure size={58} />
+          <Text style={styles.coachText}>{coachLine}</Text>
+          <Ionicons name="chevron-forward" size={20} color="#5c6475" />
+        </Pressable>
       </ScrollView>
 
-      {/* ─── MODAL: Log Weight & Goal ───────────────────────── */}
-      <Modal visible={weightModal} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <Card style={styles.modalCard}>
-            <Heading variant="title3">Log Body Weight</Heading>
-            <Caption variant="caption2" color={t.textMuted} style={{ marginBottom: spacing.md }}>
-              Record your current weight and target weight (kg).
-            </Caption>
-
-            <TextInput
-              style={[styles.input, { borderColor: t.border, color: t.textPrimary, backgroundColor: t.background }]}
-              placeholder="Current weight (e.g. 74.5)"
-              placeholderTextColor={t.textMuted}
-              keyboardType="decimal-pad"
-              value={weightInput}
-              onChangeText={setWeightInput}
-            />
-
-            <TextInput
-              style={[
-                styles.input,
-                { borderColor: t.border, color: t.textPrimary, backgroundColor: t.background, marginTop: spacing.sm },
-              ]}
-              placeholder="Goal weight (e.g. 70.0)"
-              placeholderTextColor={t.textMuted}
-              keyboardType="decimal-pad"
-              value={goalInput}
-              onChangeText={setGoalInput}
-            />
-
-            <View style={styles.modalBtnRow}>
-              <Pressable
-                onPress={() => setWeightModal(false)}
-                style={[styles.modalCancelBtn, { borderColor: t.border }]}
-              >
-                <Body variant="bodyMedium">Cancel</Body>
-              </Pressable>
-              <View style={{ flex: 1 }}>
-                <Button title="Save Weight" onPress={handleSaveWeight} />
-              </View>
-            </View>
-          </Card>
-        </View>
-      </Modal>
-
-      {/* ─── MODAL: Log Sleep ───────────────────────────────── */}
-      <Modal visible={sleepModal} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <Card style={styles.modalCard}>
-            <Heading variant="title3">Log Sleep Time</Heading>
-            <Caption variant="caption2" color={t.textMuted} style={{ marginBottom: spacing.md }}>
-              Record your exact bedtime, wake time, and sleep duration.
-            </Caption>
-
-            <View style={{ flexDirection: "row", gap: spacing.sm }}>
-              <TextInput
-                style={[
-                  styles.input,
-                  { flex: 1, borderColor: t.border, color: t.textPrimary, backgroundColor: t.background },
-                ]}
-                placeholder="Hours (e.g. 7)"
-                placeholderTextColor={t.textMuted}
-                keyboardType="number-pad"
-                value={sleepHoursInput}
-                onChangeText={setSleepHoursInput}
-              />
-              <TextInput
-                style={[
-                  styles.input,
-                  { flex: 1, borderColor: t.border, color: t.textPrimary, backgroundColor: t.background },
-                ]}
-                placeholder="Minutes (e.g. 30)"
-                placeholderTextColor={t.textMuted}
-                keyboardType="number-pad"
-                value={sleepMinutesInput}
-                onChangeText={setSleepMinutesInput}
-              />
-            </View>
-
-            <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-              <TextInput
-                style={[
-                  styles.input,
-                  { flex: 1, borderColor: t.border, color: t.textPrimary, backgroundColor: t.background },
-                ]}
-                placeholder="Bedtime (23:00)"
-                placeholderTextColor={t.textMuted}
-                value={bedTimeInput}
-                onChangeText={setBedTimeInput}
-              />
-              <TextInput
-                style={[
-                  styles.input,
-                  { flex: 1, borderColor: t.border, color: t.textPrimary, backgroundColor: t.background },
-                ]}
-                placeholder="Wake time (07:00)"
-                placeholderTextColor={t.textMuted}
-                value={wakeTimeInput}
-                onChangeText={setWakeTimeInput}
-              />
-            </View>
-
-            <View style={styles.modalBtnRow}>
-              <Pressable
-                onPress={() => setSleepModal(false)}
-                style={[styles.modalCancelBtn, { borderColor: t.border }]}
-              >
-                <Body variant="bodyMedium">Cancel</Body>
-              </Pressable>
-              <View style={{ flex: 1 }}>
-                <Button title="Save Sleep" onPress={handleSaveSleep} />
-              </View>
-            </View>
-          </Card>
-        </View>
-      </Modal>
-
-      {/* ─── MODAL: Step Goal ───────────────────────────────── */}
-      <Modal visible={stepGoalModal} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <Card style={styles.modalCard}>
-            <Heading variant="title3">Daily Step Target</Heading>
-            <Caption variant="caption2" color={t.textMuted} style={{ marginBottom: spacing.md }}>
-              Set your personalized daily step ambition.
-            </Caption>
-
-            <TextInput
-              style={[styles.input, { borderColor: t.border, color: t.textPrimary, backgroundColor: t.background }]}
-              placeholder="e.g. 10000"
-              placeholderTextColor={t.textMuted}
-              keyboardType="number-pad"
-              value={stepGoalInput}
-              onChangeText={setStepGoalInput}
-            />
-
-            <View style={styles.modalBtnRow}>
-              <Pressable
-                onPress={() => setStepGoalModal(false)}
-                style={[styles.modalCancelBtn, { borderColor: t.border }]}
-              >
-                <Body variant="bodyMedium">Cancel</Body>
-              </Pressable>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title="Save Target"
-                  onPress={() => {
-                    const val = parseInt(stepGoalInput, 10);
-                    if (val && val > 0) {
-                      setStepGoal(val);
-                      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                    }
-                    setStepGoalModal(false);
-                  }}
-                />
-              </View>
-            </View>
-          </Card>
-        </View>
-      </Modal>
+      <HealthBottomNav
+        module="fitness"
+        active="today"
+        onFabPress={() => router.push("/fitWorkout" as any)}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: "#f1f2f7" },
+  loaderRoot: {
+    flex: 1,
+    backgroundColor: "#f1f2f7",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   header: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.sm,
+    paddingHorizontal: 18,
+    paddingBottom: 12,
+    gap: 10,
   },
-  menuButton: {
-    padding: spacing.xs,
+  menuBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
   },
-  headerIconBtn: {
-    padding: 8,
-    borderRadius: radius.full,
+  dateEyebrow: {
+    fontSize: 13.5,
+    fontWeight: "600",
+    color: "#5c6475",
   },
-  content: {
-    padding: spacing.lg,
-    gap: spacing.lg,
-    paddingBottom: 40,
+  pageTitle: {
+    fontSize: 30,
+    lineHeight: 34,
+    fontWeight: "800",
+    letterSpacing: -1.1,
+    color: "#111827",
+  },
+  bellBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scroll: {
+    paddingHorizontal: 18,
+    paddingTop: 2,
+    paddingBottom: 112,
+    gap: 14,
   },
 
-  // 1. Top Steps Card
-  topStepsCard: {
-    padding: spacing.lg,
-    borderRadius: radius.xl,
-  },
-  stepsCardHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  stepsTitleLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  monthSelector: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-    borderRadius: radius.md,
-  },
-  stepsNumbersRow: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: spacing.xl,
-    marginTop: spacing.md,
-    marginBottom: spacing.lg,
-  },
-  stepNumCol: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    gap: 6,
-  },
-  boldFigure: {
-    fontSize: 32,
-    fontWeight: "800",
-  },
-  figureUnit: {
-    fontWeight: "600",
-  },
-  dateBarChartContainer: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-end",
-    height: 140,
-    paddingTop: 24,
-    paddingBottom: 6,
-  },
-  dateBarCol: {
-    flex: 1,
-    alignItems: "center",
-    height: "100%",
-    justifyContent: "flex-end",
-    position: "relative",
-  },
-  floatingPillBadge: {
-    position: "absolute",
-    top: 0,
-    backgroundColor: "#18181B",
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: radius.full,
-    borderWidth: 1,
-    borderColor: "#10B981",
-    zIndex: 10,
-    elevation: 4,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.35,
-    shadowRadius: 3,
-  },
-  barCylinderTrack: {
-    width: 22,
-    height: 85,
-    borderRadius: 11,
+  // Steps Hero
+  stepsCard: {
+    backgroundColor: "#ffffff",
+    borderRadius: 24,
     overflow: "hidden",
-    justifyContent: "flex-end",
   },
-  barCylinderFill: {
-    width: "100%",
-    borderRadius: 11,
+  stepsOverlay: {
+    position: "absolute",
+    left: 20,
+    top: 14,
   },
-  dayNumberLabel: {
-    marginTop: 8,
+  stepsBig: {
+    fontSize: 50,
+    lineHeight: 54,
+    fontWeight: "800",
+    letterSpacing: -2.2,
+    color: "#111827",
+    fontVariant: ["tabular-nums"],
+  },
+  stepsGoalSub: {
+    fontSize: 14.5,
+    fontWeight: "700",
+    color: "#3f4a66",
+    marginTop: 2,
+  },
+  stepsFoot: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 16,
+  },
+  stepsTrack: {
+    height: 12,
+    borderRadius: 999,
+    backgroundColor: "#e3e7f0",
+    overflow: "hidden",
+  },
+  stepsFill: {
+    height: 12,
+    borderRadius: 999,
+    backgroundColor: "#069166",
+  },
+  stepsRemaining: {
+    fontSize: 14,
     fontWeight: "600",
-  },
-  historicalBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: spacing.md,
-    paddingVertical: 8,
-    borderRadius: radius.md,
-    marginTop: spacing.md,
-    borderWidth: 1,
-    borderColor: "#10B98144",
-  },
-  returnTodayBtn: {
-    backgroundColor: "#10B981",
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: radius.full,
-  },
-  waterHistoricalRow: {
-    paddingVertical: 4,
-    alignItems: "center",
+    color: "#5c6475",
+    marginTop: 9,
   },
 
-  // 2. 2x2 Vital Grid
-  vitals2x2Grid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: spacing.md,
-  },
-  vitalGridCard: {
-    width: "48%",
-    flexGrow: 1,
-    padding: spacing.md,
-    borderRadius: radius.lg,
-    justifyContent: "space-between",
-  },
-  vitalCardHeaderRow: {
+  // Gym Dark Card
+  gymCard: {
+    backgroundColor: "#1d1d42",
+    borderRadius: 28,
+    paddingVertical: 16,
+    paddingLeft: 20,
+    paddingRight: 10,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: spacing.xs,
+    gap: 8,
   },
-  vitalCardTitleRow: {
-    flexDirection: "row",
-    alignItems: "center",
+  gymEyebrow: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: "#7af1c7",
   },
-  vitalCardContentRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginVertical: spacing.xs,
-  },
-  boldVitalFigure: {
-    fontSize: 24,
+  gymTitle: {
+    fontSize: 21,
     fontWeight: "800",
+    letterSpacing: -0.5,
+    color: "#ffffff",
+    marginTop: 2,
   },
-  progressRingCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: 3.5,
+  gymSub: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#cfcde8",
+    marginTop: 3,
+    marginBottom: 14,
+  },
+  startPill: {
+    alignSelf: "flex-start",
+    height: 48,
+    paddingHorizontal: 18,
+    borderRadius: 999,
+    backgroundColor: "#7af1c7",
     alignItems: "center",
     justifyContent: "center",
-    position: "relative",
   },
-  progressRingArcFill: {
-    position: "absolute",
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: 3.5,
-  },
-  waterQuickAddRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: spacing.xs,
-    marginTop: 4,
-  },
-  waterMiniBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: radius.sm,
-  },
-  waterPlusBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radius.full,
-  },
-  miniSleepBarsContainer: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 3,
-    height: 34,
-  },
-  sleepMiniBar: {
-    width: 5,
-    borderRadius: 2.5,
-  },
-  sleepScheduleRow: {
-    marginTop: 4,
-  },
-  sparklineContainer: {
-    width: 56,
-    height: 30,
-    position: "relative",
-  },
-  sparklinePoint: {
-    position: "absolute",
-    width: 4,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: "#10B981",
-  },
-  sparklineLine: {
-    position: "absolute",
-    width: "100%",
-    height: "50%",
-    borderBottomWidth: 1.5,
-  },
-  bmiPillRow: {
-    marginTop: 4,
+  startPillText: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#0c1f1a",
   },
 
-  // 3. Movement & Outdoor Log
-  sectionCard: {
-    padding: spacing.lg,
-    borderRadius: radius.lg,
-  },
-  sectionHeader: {
-    flexDirection: "column",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: spacing.md,
-  },
-  movementGrid: {
+  // Sleep & Weight 2-col
+  gridRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: spacing.sm,
+    gap: 12,
   },
-  movementItem: {
-    width: "48%",
-    flexGrow: 1,
-    padding: spacing.sm,
-    borderRadius: radius.md,
-  },
-  movementItemTop: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 6,
-  },
-  movementActions: {
-    flexDirection: "row",
+  halfCard: {
+    flex: 1,
+    backgroundColor: "#ffffff",
+    borderRadius: 24,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
     gap: 6,
   },
-  movementAddBtn: {
-    flex: 1,
-    alignItems: "center",
-    paddingVertical: 4,
-    borderRadius: radius.sm,
-  },
-
-  // 4. Energy & Mood Check-in
-  checkinRow: {
-    flexDirection: "row",
-    gap: spacing.xs,
-    flexWrap: "wrap",
-  },
-  checkinChip: {
-    flexGrow: 1,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    alignItems: "center",
-  },
-
-  // 5. Next-Day Correlation
-  scoreBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    marginVertical: 5,
-    borderRadius: radius.full,
-  },
-  yesterdayMetricsRow: {
-    flexDirection: "row",
-    gap: spacing.sm,
-    marginBottom: spacing.md,
-  },
-  yestBox: {
-    flex: 1,
-    padding: spacing.sm,
-    borderRadius: radius.md,
-    alignItems: "center",
-  },
-  correlationNotice: {
-    padding: spacing.md,
-    borderRadius: radius.md,
-  },
-
-  // Reminder Bar
-  reminderCard: {
+  cardTopRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    padding: spacing.lg,
-    borderRadius: radius.lg,
+    gap: 6,
+  },
+  halfEyebrow: {
+    fontSize: 14.5,
+    fontWeight: "700",
+  },
+  halfVal: {
+    fontSize: 22,
+    fontWeight: "800",
+    letterSpacing: -0.7,
+    color: "#111827",
+    fontVariant: ["tabular-nums"],
+  },
+  halfFoot: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#5c6475",
   },
 
-  // Modals
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.55)",
-    justifyContent: "center",
-    padding: spacing.xl,
+  // Energy Card
+  energyCard: {
+    backgroundColor: "#ffffff",
+    borderRadius: 24,
+    paddingHorizontal: 18,
+    paddingTop: 15,
+    paddingBottom: 18,
   },
-  modalCard: {
-    padding: spacing.xl,
-    borderRadius: radius.xl,
+  energyTitle: {
+    fontSize: 16.5,
+    fontWeight: "800",
+    letterSpacing: -0.3,
+    color: "#111827",
   },
-  input: {
-    borderWidth: 1,
-    borderRadius: radius.lg,
-    padding: spacing.md,
-  },
-  modalBtnRow: {
+  energyGrid: {
     flexDirection: "row",
-    gap: spacing.sm,
-    marginTop: spacing.lg,
+    gap: 8,
+    marginTop: 11,
   },
-  modalCancelBtn: {
+  energyTile: {
     flex: 1,
-    borderWidth: 1,
-    borderRadius: radius.lg,
+    borderRadius: 18,
+    backgroundColor: "#f1f2f7",
+    paddingVertical: 11,
+    paddingHorizontal: 6,
     alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: spacing.md,
+    gap: 7,
+  },
+  energyTileActive: {
+    backgroundColor: "#4f3eef",
+  },
+  energyTileText: {
+    fontSize: 14.5,
+    fontWeight: "700",
+    color: "#3c4257",
+  },
+
+  // Coach Card
+  coachCard: {
+    backgroundColor: "#ffffff",
+    borderRadius: 24,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+  },
+  coachText: {
+    flex: 1,
+    fontSize: 14.5,
+    lineHeight: 21,
+    fontWeight: "600",
+    color: "#111827",
   },
 });

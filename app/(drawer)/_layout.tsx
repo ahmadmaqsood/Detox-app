@@ -150,7 +150,7 @@ function CustomDrawerContent(props: DrawerContentComponentProps) {
       pathname === "/focusMode"
     )
       return true;
-    if (item.label === "Body" && pathname === "/body") return true;
+    if (item.label === "Fitness" && pathname === "/body") return true;
     if (item.label === "Diet" && pathname === "/diet") return true;
     if (item.label === "App Timers" && pathname === "/appUsage") return true;
     return false;

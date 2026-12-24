@@ -1,7 +1,9 @@
+import Storage from "expo-sqlite/kv-store";
 import { getFirebaseAuth, getFirestoreDb, isFirebaseConfigured } from "@/lib/firebase";
 import { defaultHabits } from "@/lib/seed";
 import { MASTER_ACHIEVEMENTS, MASTER_CHALLENGES } from "@/lib/seed/masterCatalog";
 import type {
+  AchievementCategoryTag,
   AchievementDefinition,
   BodyWeightEntry,
   Challenge,
@@ -22,6 +24,7 @@ import type {
   DeepWorkTask,
   DeepWorkTaskType,
   DietMeal,
+  DietMealTag,
   DietRules,
   EnergyLevel,
   ExerciseEntry,
@@ -43,7 +46,10 @@ import type {
   TimeBlock,
   TimeSlot,
   UnlockedAchievementItem,
+  UrgeGentleReminderPref,
   UrgeLog,
+  UrgeSessionRecord,
+  UrgeSupportContact,
   UserProfile,
   PasswordResetEntry
 } from "@/lib/types";
@@ -131,6 +137,7 @@ function userRoot(uid: string) {
     bodyExercise: collection(db, "users", uid, "body_exercise"),
     dietMeals: collection(db, "users", uid, "diet_meals"),
     urgeLogs: collection(db, "users", uid, "urge_logs"),
+    urgeSessions: collection(db, "users", uid, "urge_sessions"),
     dailyReset: collection(db, "users", uid, "daily_reset"),
   };
 }
@@ -400,8 +407,11 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
     const snap = await getDoc(doc(db, "users", uid));
     if (!snap.exists()) return null;
     return snap.data() as UserProfile;
-  } catch (err) {
-    console.warn("Failed to get user profile from root document:", err);
+  } catch (err: any) {
+    const msg = String(err?.message ?? "");
+    if (!msg.includes("client is offline") && err?.code !== "unavailable") {
+      console.warn("Failed to get user profile from root document:", err);
+    }
     return null;
   }
 }
@@ -560,16 +570,27 @@ export async function getAppOpenCountSince(sinceIso: string): Promise<number> {
 }
 
 export async function isOnboardingComplete(): Promise<boolean> {
+  const { getLocalOnboardingComplete, setLocalOnboardingComplete } =
+    await import("@/lib/onboardingLocal");
   const user = getFirebaseAuth()?.currentUser ?? null;
   if (!user) {
-    const { getLocalOnboardingComplete } = await import("@/lib/onboardingLocal");
     return getLocalOnboardingComplete();
   }
   const db = getFirestoreDb();
-  if (!db) return false;
-  await migrateMetaDocsToState(user.uid);
-  const snap = await getDoc(doc(db, "users", user.uid, "meta", "state"));
-  return Boolean((snap.data() as any)?.onboarding_complete);
+  if (!db) return getLocalOnboardingComplete();
+  try {
+    await migrateMetaDocsToState(user.uid);
+    const snap = await getDoc(doc(db, "users", user.uid, "meta", "state"));
+    const done = Boolean((snap.data() as any)?.onboarding_complete);
+    if (done) {
+      await setLocalOnboardingComplete();
+      return true;
+    }
+    return getLocalOnboardingComplete();
+  } catch {
+    // Offline or unreachable — fall back cleanly to local onboarding state
+    return getLocalOnboardingComplete();
+  }
 }
 
 /** Call after email/password sign-in if user finished onboarding before creating an account. */
@@ -782,6 +803,7 @@ export async function addHabit(
     prerequisiteHabitIds?: number[];
     lifecycleStage?: HabitLifecycleStage;
     usefulnessRating?: number;
+    achievementCategory?: AchievementCategoryTag;
   },
 ): Promise<number> {
   const uid = await requireUid();
@@ -827,6 +849,7 @@ export async function addHabit(
   if (habit.stackAnchorName) docPayload.stackAnchorName = habit.stackAnchorName;
   if (habit.prerequisiteHabitIds?.length) docPayload.prerequisiteHabitIds = habit.prerequisiteHabitIds;
   if (habit.usefulnessRating != null) docPayload.usefulnessRating = habit.usefulnessRating;
+  if (habit.achievementCategory) docPayload.achievementCategory = habit.achievementCategory;
 
   await setDoc(doc(db, "users", uid, "habits", String(id)), sanitizeFirestoreData(docPayload));
   invalidateHabitsCache();
@@ -1971,79 +1994,131 @@ export async function getInsightSignals(): Promise<InsightSignals> {
 
 // ─── Daily AI Coach Chat (`users/{uid}/coach_daily_chats/{date}`) ─────────────
 
+const LOCAL_COACH_CHAT_PREFIX = "@detox_coach_chat_v1_";
+
+async function readLocalCoachChat(date: string): Promise<DailyCoachChatDoc | null> {
+  try {
+    const raw = await Storage.getItem(`${LOCAL_COACH_CHAT_PREFIX}${date}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as DailyCoachChatDoc;
+  } catch {
+    return null;
+  }
+}
+
+async function writeLocalCoachChat(docData: DailyCoachChatDoc): Promise<void> {
+  try {
+    await Storage.setItem(
+      `${LOCAL_COACH_CHAT_PREFIX}${docData.date}`,
+      JSON.stringify(docData),
+    );
+  } catch {
+    // ignore local write failures
+  }
+}
+
 export async function getDailyCoachChat(date: string = todayISO()): Promise<DailyCoachChatDoc | null> {
-  const uid = await requireUid();
-  const { db } = userRoot(uid);
-  const snap = await getDoc(doc(db, "users", uid, "coach_daily_chats", date));
-  if (!snap.exists()) return null;
-  const d = snap.data() as Record<string, unknown>;
-  return {
-    date: String(d.date ?? date),
-    createdAt: Number(d.createdAt ?? Date.now()),
-    exchanges: Array.isArray(d.exchanges) ? (d.exchanges as CoachExchange[]) : [],
-  };
+  const localDoc = await readLocalCoachChat(date);
+  try {
+    const uid = await requireUid();
+    const { db } = userRoot(uid);
+    const snap = await Promise.race([
+      getDoc(doc(db, "users", uid, "coach_daily_chats", date)),
+      new Promise<null>((r) => setTimeout(() => r(null), 1800)),
+    ]);
+    if (!snap) return localDoc;
+    if (!snap.exists()) return localDoc;
+    const d = snap.data() as Record<string, unknown>;
+    const remoteDoc: DailyCoachChatDoc = {
+      date: String(d.date ?? date),
+      createdAt: Number(d.createdAt ?? Date.now()),
+      exchanges: Array.isArray(d.exchanges) ? (d.exchanges as CoachExchange[]) : [],
+    };
+    // Keep whichever has more exchanges (preserves offline unsynced replies)
+    if (localDoc && localDoc.exchanges.length > remoteDoc.exchanges.length) {
+      return localDoc;
+    }
+    void writeLocalCoachChat(remoteDoc);
+    return remoteDoc;
+  } catch {
+    return localDoc;
+  }
 }
 
 export async function saveCoachExchange(
   exchange: CoachExchange,
   date: string = todayISO(),
 ): Promise<void> {
-  const uid = await requireUid();
-  const { db } = userRoot(uid);
-  const docRef = doc(db, "users", uid, "coach_daily_chats", date);
-  const snap = await getDoc(docRef);
+  // 1. Save immediately to local kv-store (instant & offline-safe)
+  const localExisting = await readLocalCoachChat(date);
+  const baseList = localExisting?.exchanges ?? [];
+  const idx = baseList.findIndex((e) => e.id === exchange.id);
+  const updatedExchanges =
+    idx >= 0
+      ? baseList.map((e, i) => (i === idx ? exchange : e))
+      : [...baseList, exchange];
 
-  if (!snap.exists()) {
-    await setDoc(docRef, {
-      date,
-      createdAt: Date.now(),
-      updatedAt: serverTimestamp(),
-      exchanges: [exchange],
-    });
-  } else {
-    const existing = (snap.data()?.exchanges ?? []) as CoachExchange[];
-    const idx = existing.findIndex((e) => e.id === exchange.id);
-    let updatedExchanges: CoachExchange[];
-    if (idx >= 0) {
-      updatedExchanges = [...existing];
-      updatedExchanges[idx] = exchange;
-    } else {
-      updatedExchanges = [...existing, exchange];
+  const nextLocalDoc: DailyCoachChatDoc = {
+    date,
+    createdAt: localExisting?.createdAt ?? Date.now(),
+    exchanges: updatedExchanges,
+  };
+  await writeLocalCoachChat(nextLocalDoc);
+
+  // 2. Non-blocking background sync to Firestore
+  void (async () => {
+    try {
+      const uid = await requireUid();
+      const { db } = userRoot(uid);
+      const docRef = doc(db, "users", uid, "coach_daily_chats", date);
+      await setDoc(
+        docRef,
+        {
+          date,
+          createdAt: nextLocalDoc.createdAt,
+          updatedAt: serverTimestamp(),
+          exchanges: updatedExchanges,
+        },
+        { merge: true },
+      );
+    } catch {
+      // offline — local copy is already persisted
     }
-    await setDoc(
-      docRef,
-      {
-        date,
-        updatedAt: serverTimestamp(),
-        exchanges: updatedExchanges,
-      },
-      { merge: true },
-    );
-  }
+  })();
 }
 
 export async function getAllCoachDailyChats(): Promise<DailyCoachChatDoc[]> {
-  const uid = await requireUid();
-  const { db } = userRoot(uid);
-  const snap = await getDocs(
-    query(collection(db, "users", uid, "coach_daily_chats"), limit(400)),
-  );
-  const list: DailyCoachChatDoc[] = [];
-  for (const d of snap.docs) {
-    const data = d.data() as Record<string, unknown>;
-    list.push({
-      date: String(data.date ?? d.id),
-      createdAt: Number(data.createdAt ?? 0),
-      exchanges: Array.isArray(data.exchanges) ? (data.exchanges as CoachExchange[]) : [],
-    });
+  try {
+    const uid = await requireUid();
+    const { db } = userRoot(uid);
+    const snap = await Promise.race([
+      getDocs(query(collection(db, "users", uid, "coach_daily_chats"), limit(400))),
+      new Promise<null>((r) => setTimeout(() => r(null), 2000)),
+    ]);
+    if (!snap) return [];
+    const list: DailyCoachChatDoc[] = [];
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      list.push({
+        date: String(data.date ?? d.id),
+        createdAt: Number(data.createdAt ?? 0),
+        exchanges: Array.isArray(data.exchanges) ? (data.exchanges as CoachExchange[]) : [],
+      });
+    }
+    return list.sort((a, b) => a.date.localeCompare(b.date));
+  } catch {
+    return [];
   }
-  return list.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 export async function getCoachChatsOlderThan(daysOld: number = 30): Promise<DailyCoachChatDoc[]> {
-  const cutoffDate = addCalendarDays(todayISO(), -daysOld);
-  const all = await getAllCoachDailyChats();
-  return all.filter((doc) => doc.date < cutoffDate);
+  try {
+    const cutoffDate = addCalendarDays(todayISO(), -daysOld);
+    const all = await getAllCoachDailyChats();
+    return all.filter((doc) => doc.date < cutoffDate);
+  } catch {
+    return [];
+  }
 }
 
 export async function deleteCoachChatDays(dates: string[]): Promise<void> {
@@ -2238,9 +2313,10 @@ export async function hasCompletedRecoveryPlanOnce(): Promise<boolean> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
   // Check if any daily intervention document has completed actions >= 5
-  const interventionsSnap = await getDocs(
-    query(collection(db, "users", uid, "interventions"), limit(100)),
-  );
+  const [interventionsSnap, sessionsSnap] = await Promise.all([
+    getDocs(query(collection(db, "users", uid, "interventions"), limit(100))),
+    getDocs(query(collection(db, "users", uid, "urge_sessions"), limit(50))).catch(() => null),
+  ]);
   for (const d of interventionsSnap.docs) {
     const data = d.data() as any;
     if (typeof data?.completedActions === "number" && data.completedActions >= 5) {
@@ -2248,6 +2324,14 @@ export async function hasCompletedRecoveryPlanOnce(): Promise<boolean> {
     }
     if (Array.isArray(data?.actions) && data.actions.filter((a: any) => a.completed).length >= 5) {
       return true;
+    }
+  }
+  if (sessionsSnap) {
+    for (const d of sessionsSnap.docs) {
+      const data = d.data() as any;
+      if (data?.status === "resisted") {
+        return true;
+      }
     }
   }
   return false;
@@ -2475,8 +2559,11 @@ export async function syncAutoChallengeProgress(
 
 export async function getChallenges(): Promise<Challenge[]> {
   const uid = await requireUid();
-  await syncAutoChallengeProgress(uid).catch((err) => {
-    console.warn("syncAutoChallengeProgress in getChallenges error:", err);
+  await syncAutoChallengeProgress(uid).catch((err: any) => {
+    const msg = String(err?.message ?? "");
+    if (!msg.includes("client is offline") && err?.code !== "unavailable") {
+      console.warn("syncAutoChallengeProgress in getChallenges error:", err);
+    }
   });
   const state = await getChallengesState(uid);
 
@@ -3875,19 +3962,25 @@ export async function addExerciseEntry(
   date: string,
   type: string,
   durationMinutes: number,
+  extra?: { sets?: number; reps?: number; weightKg?: number; isPR?: boolean },
 ): Promise<number> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
   const id = Date.now();
   const minutes = Math.max(0, Math.round(durationMinutes));
   const ref = doc(db, "users", uid, "body_exercise", String(id));
-  await setDoc(ref, {
+  const payload: Record<string, unknown> = {
     id,
     date,
     type,
     durationMinutes: minutes,
     createdAt: serverTimestamp(),
-  });
+  };
+  if (extra?.sets != null) payload.sets = extra.sets;
+  if (extra?.reps != null) payload.reps = extra.reps;
+  if (extra?.weightKg != null) payload.weightKg = extra.weightKg;
+  if (extra?.isPR != null) payload.isPR = Boolean(extra.isPR);
+  await setDoc(ref, payload);
   return id;
 }
 
@@ -3910,6 +4003,10 @@ export async function getExerciseEntries(
           date: dt,
           type: String(data.type ?? ""),
           durationMinutes: Number(data.durationMinutes ?? 0),
+          ...(data.sets != null ? { sets: Number(data.sets) } : {}),
+          ...(data.reps != null ? { reps: Number(data.reps) } : {}),
+          ...(data.weightKg != null ? { weightKg: Number(data.weightKg) } : {}),
+          ...(data.isPR != null ? { isPR: Boolean(data.isPR) } : {}),
         });
       }
     }
@@ -3967,6 +4064,7 @@ export async function addDietMeal(opts: {
   quality: MealQuality;
   overeating: boolean;
   hour: number;
+  tags?: DietMealTag[];
 }): Promise<number> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
@@ -3979,6 +4077,7 @@ export async function addDietMeal(opts: {
     quality: opts.quality,
     overeating: opts.overeating ? 1 : 0,
     hour: Math.min(23, Math.max(0, Math.round(opts.hour))),
+    ...(opts.tags && opts.tags.length > 0 ? { tags: opts.tags } : {}),
     createdAt: serverTimestamp(),
   });
   return id;
@@ -4001,6 +4100,7 @@ export async function getDietMealsForDate(date: string): Promise<DietMeal[]> {
           quality: data.quality,
           overeating: Number(data.overeating ?? 0),
           hour: Number(data.hour ?? 12),
+          ...(Array.isArray(data.tags) ? { tags: data.tags as DietMealTag[] } : {}),
         });
       }
     }
@@ -4035,6 +4135,7 @@ export async function getDietMealsRange(
           quality: data.quality,
           overeating: Number(data.overeating ?? 0),
           hour: Number(data.hour ?? 12),
+          ...(Array.isArray(data.tags) ? { tags: data.tags as DietMealTag[] } : {}),
         });
       }
     }
@@ -4146,6 +4247,149 @@ export async function deleteUrgeLog(id: number): Promise<void> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
   await deleteDoc(doc(db, "users", uid, "urge_logs", String(id)));
+}
+
+// ─── Urge Mode Sessions & Support Contact (Firestore) ─────────
+
+export async function saveUrgeSession(session: UrgeSessionRecord): Promise<number> {
+  const uid = await requireUid();
+  const { db } = userRoot(uid);
+  const ref = doc(db, "users", uid, "urge_sessions", String(session.id));
+  await setDoc(
+    ref,
+    sanitizeFirestoreData({
+      ...session,
+      updatedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+    }),
+    { merge: true },
+  );
+  return session.id;
+}
+
+export async function getUrgeSessions(limitCount = 100): Promise<UrgeSessionRecord[]> {
+  try {
+    const uid = await requireUid();
+    const { db } = userRoot(uid);
+    const snap = await getDocs(
+      query(collection(db, "users", uid, "urge_sessions"), limit(limitCount)),
+    );
+    const list: UrgeSessionRecord[] = [];
+    for (const d of snap.docs) {
+      const data = d.data() as any;
+      list.push({
+        id: Number(data.id ?? d.id),
+        startedAt: String(data.startedAt ?? ""),
+        endedAt: String(data.endedAt ?? ""),
+        durationSeconds: Number(data.durationSeconds ?? 0),
+        triggers: Array.isArray(data.triggers) ? data.triggers : [],
+        location: (data.location ?? "home") as Mode,
+        startIntensity: Number(data.startIntensity ?? 5),
+        endIntensity: Number(data.endIntensity ?? 5),
+        plannedSteps: Array.isArray(data.plannedSteps) ? data.plannedSteps : [],
+        completedSteps: Array.isArray(data.completedSteps) ? data.completedSteps : [],
+        skippedSteps: Array.isArray(data.skippedSteps) ? data.skippedSteps : [],
+        helpedMost: Array.isArray(data.helpedMost) ? data.helpedMost : [],
+        focusLockUsed: Boolean(data.focusLockUsed),
+        xpEarned: Number(data.xpEarned ?? 0),
+        status: (data.status ?? "left_early") as UrgeSessionRecord["status"],
+        supportContactCalled: Boolean(data.supportContactCalled),
+        supportContactNotified: Boolean(data.supportContactNotified),
+        planTier:
+          data.planTier === "quick" ||
+          data.planTier === "steady" ||
+          data.planTier === "strong"
+            ? data.planTier
+            : undefined,
+        rechecks: Array.isArray(data.rechecks) ? data.rechecks : undefined,
+        stepLogs: Array.isArray(data.stepLogs) ? data.stepLogs : undefined,
+        sharePrefs:
+          data.sharePrefs && typeof data.sharePrefs === "object"
+            ? {
+                steps: Boolean(data.sharePrefs.steps),
+                strength: Boolean(data.sharePrefs.strength),
+                time: Boolean(data.sharePrefs.time),
+                why: Boolean(data.sharePrefs.why),
+              }
+            : undefined,
+      });
+    }
+    list.sort((a, b) => b.id - a.id);
+    return list.slice(0, limitCount);
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteUrgeSession(id: number): Promise<void> {
+  const uid = await requireUid();
+  const { db } = userRoot(uid);
+  await deleteDoc(doc(db, "users", uid, "urge_sessions", String(id)));
+}
+
+export async function getSupportContactFromFirestore(): Promise<UrgeSupportContact | null> {
+  try {
+    const uid = await requireUid();
+    const { db } = userRoot(uid);
+    const snap = await getDoc(doc(db, "users", uid, "meta", "state"));
+    const data = snap.data() as any;
+    const sc = data?.urge_support_contact;
+    if (sc && typeof sc.name === "string" && typeof sc.phone === "string") {
+      return { name: sc.name, phone: sc.phone };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setSupportContactInFirestore(contact: UrgeSupportContact): Promise<void> {
+  const uid = await requireUid();
+  const { db } = userRoot(uid);
+  await setDoc(
+    doc(db, "users", uid, "meta", "state"),
+    {
+      urge_support_contact: {
+        name: contact.name.trim(),
+        phone: contact.phone.trim(),
+      },
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+}
+
+export async function getUrgeReminderPrefFromFirestore(): Promise<UrgeGentleReminderPref | null> {
+  try {
+    const uid = await requireUid();
+    const { db } = userRoot(uid);
+    const snap = await getDoc(doc(db, "users", uid, "meta", "state"));
+    const data = snap.data() as any;
+    const pref = data?.urge_gentle_reminder;
+    if (pref && typeof pref.hour === "number" && typeof pref.minute === "number") {
+      return {
+        enabled: Boolean(pref.enabled),
+        hour: pref.hour,
+        minute: pref.minute,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setUrgeReminderPrefInFirestore(pref: UrgeGentleReminderPref): Promise<void> {
+  const uid = await requireUid();
+  const { db } = userRoot(uid);
+  await setDoc(
+    doc(db, "users", uid, "meta", "state"),
+    {
+      urge_gentle_reminder: pref,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
 }
 
 // ─── Daily Reset Journal (Firestore) ──────────────────────────

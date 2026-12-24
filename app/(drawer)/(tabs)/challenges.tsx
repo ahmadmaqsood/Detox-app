@@ -3,7 +3,6 @@ import * as Haptics from "expo-haptics";
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Alert,
   Keyboard,
   Modal,
   Pressable,
@@ -15,137 +14,34 @@ import {
 import Animated, {
   FadeIn,
   FadeInDown,
-  FadeOut,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
-  ZoomIn,
 } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Button } from "@/components/Button";
-import { Card } from "@/components/Card";
+import { HabitLoader } from "@/components/HabitLoader";
 import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { Body, Caption, Heading } from "@/components/Typography";
 import {
-  getChallenges,
-  getChallengeStats,
-  incrementChallengeProgress,
-  resetChallenge,
-  startChallenge,
-} from "@/lib/firestoreDatabase";
-import type { Challenge, ChallengeCategory, ChallengeStats } from "@/lib/types";
+  buildChallengeMilestones,
+  cardShadow,
+  CATEGORY_LABELS,
+  categoryVisual,
+  challengeTier,
+  formatDifficulty,
+  heroBrandShadow,
+  useChallengePalette,
+  type ChallengePalette,
+} from "@/components/challenges/challengeTheme";
+import { getChallenges, getChallengeStats } from "@/lib/firestoreDatabase";
+import type {
+  Challenge,
+  ChallengeCategory,
+  ChallengeStats,
+} from "@/lib/types";
 import { useScrollToTopOnTabFocus } from "@/lib/useScrollToTopOnTabFocus";
-import { useAppTheme } from "@/theme";
 import { radius, spacing } from "@/theme/spacing";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-
-// ─── Category (Life OS) ────────────────────────────────────────
-
-const CATEGORY_LABELS: Record<ChallengeCategory, string> = {
-  discipline: "Discipline",
-  physical: "Physical",
-  mental: "Mental",
-  spiritual: "Spiritual",
-  detox: "Detox",
-  streak: "Streak",
-  consistency: "Consistency",
-  special: "Special",
-};
-
-function categoryVisual(cat: ChallengeCategory) {
-  switch (cat) {
-    case "discipline":
-      return {
-        color: "#60A5FA",
-        ios: "shield.checkered" as const,
-        material: "shield-check",
-      };
-    case "physical":
-      return {
-        color: "#34D399",
-        ios: "figure.run" as const,
-        material: "run",
-      };
-    case "mental":
-      return {
-        color: "#A78BFA",
-        ios: "brain.head.profile" as const,
-        material: "head-cog",
-      };
-    case "spiritual":
-      return {
-        color: "#FBBF24",
-        ios: "hands.sparkles.fill" as const,
-        material: "hands-pray",
-      };
-    case "detox":
-      return {
-        color: "#34D399",
-        ios: "leaf.fill" as const,
-        material: "eco",
-      };
-    case "streak":
-      return {
-        color: "#F97316",
-        ios: "flame.fill" as const,
-        material: "whatshot",
-      };
-    case "consistency":
-      return {
-        color: "#38BDF8",
-        ios: "chart.line.uptrend.xyaxis" as const,
-        material: "trending-up",
-      };
-    case "special":
-      return {
-        color: "#FB7185",
-        ios: "sparkles" as const,
-        material: "auto-awesome",
-      };
-    default:
-      return {
-        color: "#60A5FA",
-        ios: "star.fill" as const,
-        material: "star",
-      };
-  }
-}
-
-// ─── Color mapping per challenge tier ──────────────────────────
-
-function challengeMeta(duration: number) {
-  if (duration <= 7)
-    return {
-      color: "#60A5FA",
-      icon: {
-        ios: "bolt.fill" as const,
-        android: "bolt" as const,
-        web: "bolt" as const,
-      },
-      tier: "Starter",
-    };
-  if (duration <= 30)
-    return {
-      color: "#A78BFA",
-      icon: {
-        ios: "flame.fill" as const,
-        android: "whatshot" as const,
-        web: "whatshot" as const,
-      },
-      tier: "Warrior",
-    };
-  return {
-    color: "#F59E0B",
-    icon: {
-      ios: "trophy.fill" as const,
-      android: "emoji_events" as const,
-      web: "emoji_events" as const,
-    },
-    tier: "Legend",
-  };
-}
-
-// ────────────────────────────────────────────────────────────────
 
 type CatFilter = "all" | ChallengeCategory;
 
@@ -162,11 +58,12 @@ const CATEGORY_FILTER_KEYS = [
 ] as const;
 
 export default function ChallengesScreen() {
-  const t = useAppTheme();
+  const p = useChallengePalette();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<DrawerNavigationProp<any>>();
   const router = useRouter();
   const [challenges, setChallenges] = useState<Challenge[]>([]);
+  const [loading, setLoading] = useState(true);
   const [challengeStats, setChallengeStats] = useState<ChallengeStats>({
     totalCompleted: 0,
     totalDaysCompleted: 0,
@@ -177,17 +74,21 @@ export default function ChallengesScreen() {
   >("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const [showChallengeComplete, setShowChallengeComplete] = useState(false);
   const scrollRef = useScrollToTopOnTabFocus();
 
   const load = useCallback(async () => {
-    const [data, stats] = await Promise.all([
-      getChallenges(),
-      getChallengeStats(),
-    ]);
-    setChallenges(data);
-    setChallengeStats(stats);
-  }, []);
+    setLoading((prev) => prev && challenges.length === 0);
+    try {
+      const [data, stats] = await Promise.all([
+        getChallenges(),
+        getChallengeStats(),
+      ]);
+      setChallenges(data);
+      setChallengeStats(stats);
+    } finally {
+      setLoading(false);
+    }
+  }, [challenges.length]);
 
   useFocusEffect(
     useCallback(() => {
@@ -197,8 +98,7 @@ export default function ChallengesScreen() {
 
   const visible = useMemo(() => {
     let rows = challenges.filter(
-      (c) =>
-        catFilter === "all" || (c.category ?? "discipline") === catFilter,
+      (c) => catFilter === "all" || (c.category ?? "discipline") === catFilter,
     );
     const q = searchQuery.trim().toLowerCase();
     if (q) {
@@ -208,22 +108,60 @@ export default function ChallengesScreen() {
   }, [challenges, catFilter, searchQuery]);
 
   const filtersAreDefault = catFilter === "all" && statusFilter === "all";
+  const isDefaultView = filtersAreDefault && !searchQuery.trim();
 
-  const activeChallenges = visible.filter((c) => c.status === "active");
-  const completedChallenges = visible.filter((c) => c.status === "completed");
-  const lockedChallenges = visible.filter((c) => c.status === "locked");
+  const activeChallenges = useMemo(
+    () => visible.filter((c) => c.status === "active"),
+    [visible],
+  );
+  const completedChallenges = useMemo(
+    () => visible.filter((c) => c.status === "completed"),
+    [visible],
+  );
+  const lockedChallenges = useMemo(
+    () => visible.filter((c) => c.status === "locked"),
+    [visible],
+  );
 
   const listForStatus = useMemo(() => {
     if (statusFilter === "active") return activeChallenges;
     if (statusFilter === "completed") return completedChallenges;
     if (statusFilter === "locked") return lockedChallenges;
     return visible;
-  }, [statusFilter, visible, activeChallenges, completedChallenges, lockedChallenges]);
+  }, [
+    statusFilter,
+    visible,
+    activeChallenges,
+    completedChallenges,
+    lockedChallenges,
+  ]);
+
+  const openDetail = useCallback(
+    (c: Challenge) => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      router.push({
+        pathname: "/challengeDetail",
+        params: { id: String(c.id) },
+      } as any);
+    },
+    [router],
+  );
+
+  const activeCategoryFilterKeys = useMemo(() => {
+    const present = new Set(challenges.map((c) => c.category ?? "discipline"));
+    return CATEGORY_FILTER_KEYS.filter((k) => k === "all" || present.has(k));
+  }, [challenges]);
+
+  const totalActiveCount = useMemo(
+    () => challenges.filter((c) => c.status === "active").length,
+    [challenges],
+  );
 
   return (
-    <View style={{ flex: 1, backgroundColor: t.background }}>
+    <View style={{ flex: 1, backgroundColor: p.screenBg }}>
+      {/* ─── Top Header ──────────────────────────── */}
       <View
-        style={[styles.screenHeader, { paddingTop: insets.top + spacing.md }]}
+        style={[styles.screenHeader, { paddingTop: insets.top + spacing.sm }]}
       >
         <Pressable
           onPress={() => {
@@ -231,87 +169,103 @@ export default function ChallengesScreen() {
             navigation.getParent<DrawerNavigationProp<any>>()?.openDrawer();
           }}
           hitSlop={12}
+          style={[styles.menuBtn, { backgroundColor: p.surface }]}
         >
           <PlatformSymbol
             ios="line.3.horizontal"
             material="menu"
-            tintColor={t.textPrimary}
-            size={22}
+            tintColor={p.textPrimary}
+            size={20}
           />
         </Pressable>
-        <Heading variant="title3">Challenges</Heading>
-        <View style={{ width: 22 }} />
+
+        <View style={styles.headerTextCol}>
+          <Heading variant="title2" style={{ color: p.textPrimary }}>
+            Challenges
+          </Heading>
+          <Caption variant="footnote" color={p.textSecondary}>
+            Push your limits. Build discipline.
+          </Caption>
+        </View>
+
+        <View style={[styles.trophyBadge, { backgroundColor: p.amberSoftBg }]}>
+          <PlatformSymbol
+            ios="trophy.fill"
+            material="emoji-events"
+            tintColor={p.amberIcon}
+            size={20}
+          />
+        </View>
       </View>
 
+      {loading && challenges.length === 0 ? (
+        <View style={styles.loaderWrap}>
+          <HabitLoader size={124} />
+        </View>
+      ) : (
       <ScrollView
         ref={scrollRef}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 16) + 104 },
+        ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* ─── Summary Hero ────────────────────────── */}
-        <Animated.View entering={FadeIn.duration(400)}>
-          <View style={[styles.hero, { backgroundColor: t.card }]}>
-            <View style={styles.heroTrophyRow}>
-              <View style={[styles.heroGlow, { backgroundColor: "#F59E0B18" }]}>
-                <PlatformSymbol
-                  ios="trophy.fill"
-                  material="trophy"
-                  tintColor="#F59E0B"
-                  size={28}
-                />
-              </View>
+        {/* ─── Stats Summary Card ────────────────── */}
+        <Animated.View entering={FadeIn.duration(320)}>
+          <View
+            style={[
+              styles.statsCard,
+              { backgroundColor: p.surface, borderColor: p.surfaceBorder },
+            ]}
+          >
+            <View style={styles.statCol}>
+              <Heading variant="title2" style={{ color: p.statActive }}>
+                {totalActiveCount}
+              </Heading>
+              <Caption variant="caption1" color={p.textSecondary}>
+                Active
+              </Caption>
             </View>
-            <Heading variant="title1">Challenges</Heading>
-            <Body variant="body" color={t.textSecondary}>
-              Push your limits. Build discipline.
-            </Body>
-            <View style={styles.heroStats}>
-              <HeroStat
-                label="Active"
-                value={activeChallenges.length}
-                color={t.accent}
-                t={t}
-              />
-              <View
-                style={[styles.heroDivider, { backgroundColor: t.border }]}
-              />
-              <HeroStat
-                label="Completed"
-                value={challengeStats.totalCompleted}
-                color="#F59E0B"
-                t={t}
-              />
-              <View
-                style={[styles.heroDivider, { backgroundColor: t.border }]}
-              />
-              <HeroStat
-                label="Days done"
-                value={challengeStats.totalDaysCompleted}
-                color="#60A5FA"
-                t={t}
-              />
+            <View style={[styles.statDivider, { backgroundColor: p.divider }]} />
+            <View style={styles.statCol}>
+              <Heading variant="title2" style={{ color: p.statCompleted }}>
+                {challengeStats.totalCompleted}
+              </Heading>
+              <Caption variant="caption1" color={p.textSecondary}>
+                Completed
+              </Caption>
+            </View>
+            <View style={[styles.statDivider, { backgroundColor: p.divider }]} />
+            <View style={styles.statCol}>
+              <Heading variant="title2" style={{ color: p.statDays }}>
+                {challengeStats.totalDaysCompleted}
+              </Heading>
+              <Caption variant="caption1" color={p.textSecondary}>
+                Days done
+              </Caption>
             </View>
           </View>
         </Animated.View>
 
-        {/* ─── Search + filter (single row) ───────── */}
+        {/* ─── Search + Filters Row ──────────────── */}
         <View style={styles.searchFilterRow}>
           <View
             style={[
               styles.searchField,
-              { backgroundColor: t.background, borderColor: t.border },
+              { backgroundColor: p.inputBg, borderColor: p.inputBorder },
             ]}
           >
             <PlatformSymbol
               ios="magnifyingglass"
-              material="magnify"
-              tintColor={t.textMuted}
+              material="search"
+              tintColor={p.textMuted}
               size={18}
             />
             <TextInput
-              style={[styles.searchInput, { color: t.textPrimary }]}
-              placeholder="Search by name…"
-              placeholderTextColor={t.textMuted}
+              style={[styles.searchInput, { color: p.textPrimary }]}
+              placeholder="Search by name..."
+              placeholderTextColor={p.textMuted}
               value={searchQuery}
               onChangeText={setSearchQuery}
               autoCorrect={false}
@@ -328,79 +282,169 @@ export default function ChallengesScreen() {
             style={[
               styles.filterButton,
               {
-                backgroundColor: filtersAreDefault ? t.card : t.accent + "18",
-                borderColor: filtersAreDefault ? t.border : t.accent,
+                backgroundColor: filtersAreDefault ? p.surface : p.brandSoft,
+                borderColor: filtersAreDefault ? p.inputBorder : p.brand,
               },
             ]}
           >
             <PlatformSymbol
-              ios="line.3.horizontal.decrease.circle"
+              ios="slider.horizontal.3"
               material="tune"
-              tintColor={filtersAreDefault ? t.textSecondary : t.accent}
-              size={22}
+              tintColor={filtersAreDefault ? p.textPrimary : p.brand}
+              size={18}
             />
-            <Caption
-              variant="caption2"
-              color={filtersAreDefault ? t.textSecondary : t.accent}
+            <Body
+              variant="subhead"
+              color={filtersAreDefault ? p.textPrimary : p.brand}
               style={{ fontWeight: "700" }}
             >
               Filters
-            </Caption>
+            </Body>
           </Pressable>
         </View>
 
-        {/* ─── Challenges list ─────────────────────── */}
-        {listForStatus.length > 0 && (
+        {/* ─── Default Grouped View (In progress -> Up next -> Completed) ── */}
+        {isDefaultView ? (
+          <>
+            {activeChallenges.length > 0 && (
+              <View style={styles.section}>
+                <View style={styles.sectionHeaderRow}>
+                  <Heading variant="title3" style={{ color: p.textPrimary, fontSize: 18 }}>
+                    In progress
+                  </Heading>
+                  <Caption variant="footnote" color={p.textSecondary}>
+                    {challenges.length} challenges
+                  </Caption>
+                </View>
+
+                {activeChallenges.map((c) => (
+                  <Animated.View key={c.id} entering={FadeInDown.duration(260)}>
+                    <ActiveHeroChallengeCard
+                      challenge={c}
+                      p={p}
+                      onOpen={() => openDetail(c)}
+                    />
+                  </Animated.View>
+                ))}
+              </View>
+            )}
+
+            {lockedChallenges.length > 0 && (
+              <View style={styles.section}>
+                <View style={styles.sectionHeaderRow}>
+                  <Heading variant="title3" style={{ color: p.textPrimary, fontSize: 18 }}>
+                    Up next
+                  </Heading>
+                  <Caption variant="footnote" color={p.textSecondary}>
+                    Unlock in order
+                  </Caption>
+                </View>
+
+                {lockedChallenges.map((c, i) => (
+                  <Animated.View
+                    key={c.id}
+                    entering={FadeInDown.delay(Math.min(i * 25, 220)).duration(
+                      220,
+                    )}
+                  >
+                    <CompactChallengeRow
+                      challenge={c}
+                      p={p}
+                      onOpen={() => openDetail(c)}
+                    />
+                  </Animated.View>
+                ))}
+              </View>
+            )}
+
+            {completedChallenges.length > 0 && (
+              <View style={styles.section}>
+                <View style={styles.sectionHeaderRow}>
+                  <Heading variant="title3" style={{ color: p.textPrimary, fontSize: 18 }}>
+                    Completed
+                  </Heading>
+                  <Caption variant="footnote" color={p.statActive}>
+                    {completedChallenges.length} done
+                  </Caption>
+                </View>
+
+                {completedChallenges.map((c, i) => (
+                  <Animated.View
+                    key={c.id}
+                    entering={FadeInDown.delay(Math.min(i * 25, 220)).duration(
+                      220,
+                    )}
+                  >
+                    <CompactChallengeRow
+                      challenge={c}
+                      p={p}
+                      onOpen={() => openDetail(c)}
+                    />
+                  </Animated.View>
+                ))}
+              </View>
+            )}
+          </>
+        ) : (
+          /* ─── Filtered / Search View ─────────────── */
           <View style={styles.section}>
-            <SectionLabel
-              label={
-                statusFilter === "all"
-                  ? `ALL CHALLENGES (${listForStatus.length})`
-                  : statusFilter === "active"
-                    ? "ACTIVE CHALLENGE"
-                    : statusFilter === "completed"
-                      ? `COMPLETED (${listForStatus.length})`
-                      : `LOCKED (${listForStatus.length})`
-              }
-              color={
-                statusFilter === "completed"
-                  ? "#10B981"
-                  : statusFilter === "locked"
-                    ? t.textSecondary
-                    : t.accent
-              }
-              t={t}
-            />
+            <View style={styles.sectionHeaderRow}>
+              <Heading variant="title3" style={{ color: p.textPrimary, fontSize: 18 }}>
+                {statusFilter === "active"
+                  ? "In progress"
+                  : statusFilter === "completed"
+                    ? "Completed"
+                    : statusFilter === "locked"
+                      ? "Locked"
+                      : "Matching challenges"}
+              </Heading>
+              <Caption variant="footnote" color={p.textSecondary}>
+                {listForStatus.length}{" "}
+                {listForStatus.length === 1 ? "challenge" : "challenges"}
+              </Caption>
+            </View>
+
             {listForStatus.map((c, i) => (
               <Animated.View
                 key={c.id}
-                entering={FadeInDown.delay(Math.min(i * 30, 300)).duration(240)}
+                entering={FadeInDown.delay(Math.min(i * 25, 220)).duration(220)}
               >
-                <ChallengeCard
-                  challenge={c}
-                  t={t}
-                  onOpen={() =>
-                    router.push({
-                      pathname: "/challengeDetail",
-                      params: { id: String(c.id) },
-                    } as any)
-                  }
-                />
+                {c.status === "active" ? (
+                  <ActiveHeroChallengeCard
+                    challenge={c}
+                    p={p}
+                    onOpen={() => openDetail(c)}
+                  />
+                ) : (
+                  <CompactChallengeRow
+                    challenge={c}
+                    p={p}
+                    onOpen={() => openDetail(c)}
+                  />
+                )}
               </Animated.View>
             ))}
+
+            {listForStatus.length === 0 && (
+              <View
+                style={[
+                  styles.emptyCard,
+                  { backgroundColor: p.surface, borderColor: p.surfaceBorder },
+                ]}
+              >
+                <Body variant="callout" color={p.textSecondary}>
+                  {searchQuery.trim()
+                    ? "No challenges match your search."
+                    : "No challenges in this filter."}
+                </Body>
+              </View>
+            )}
           </View>
         )}
-        {listForStatus.length === 0 && (
-          <Card style={[styles.emptyCard, { backgroundColor: t.card }]}>
-            <Body variant="callout" color={t.textSecondary}>
-              {searchQuery.trim()
-                ? "No challenges match your search."
-                : "Nothing here yet."}
-            </Body>
-          </Card>
-        )}
       </ScrollView>
+      )}
 
+      {/* ─── Filter Bottom Sheet ─────────────────── */}
       <Modal
         visible={filterSheetOpen}
         animationType="slide"
@@ -419,13 +463,16 @@ export default function ChallengesScreen() {
             style={[
               styles.sheetCard,
               {
-                backgroundColor: t.card,
+                backgroundColor: p.surface,
                 paddingBottom: insets.bottom + spacing.lg,
               },
             ]}
           >
-            <View style={styles.sheetGrab} />
-            <Heading variant="title3" style={styles.sheetTitle}>
+            <View style={[styles.sheetGrab, { backgroundColor: p.divider }]} />
+            <Heading
+              variant="title3"
+              style={[styles.sheetTitle, { color: p.textPrimary }]}
+            >
               Filters
             </Heading>
             <ScrollView
@@ -433,11 +480,15 @@ export default function ChallengesScreen() {
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
-              <Caption variant="caption1" color={t.textMuted} style={styles.sheetSectionLabel}>
+              <Caption
+                variant="caption1"
+                color={p.textMuted}
+                style={styles.sheetSectionLabel}
+              >
                 Category
               </Caption>
               <View style={styles.sheetChipWrap}>
-                {CATEGORY_FILTER_KEYS.map((key) => {
+                {activeCategoryFilterKeys.map((key) => {
                   const on = catFilter === key;
                   return (
                     <Pressable
@@ -449,14 +500,14 @@ export default function ChallengesScreen() {
                       style={[
                         styles.sheetChip,
                         {
-                          backgroundColor: on ? t.accent + "22" : t.background,
-                          borderColor: on ? t.accent : t.border,
+                          backgroundColor: on ? p.brandSoft : p.screenBg,
+                          borderColor: on ? p.brand : p.surfaceBorder,
                         },
                       ]}
                     >
                       <Caption
                         variant="caption2"
-                        color={on ? t.accent : t.textSecondary}
+                        color={on ? p.brand : p.textSecondary}
                         style={{ fontWeight: "700" }}
                       >
                         {key === "all" ? "All" : CATEGORY_LABELS[key]}
@@ -465,260 +516,228 @@ export default function ChallengesScreen() {
                   );
                 })}
               </View>
-              <Caption variant="caption1" color={t.textMuted} style={styles.sheetSectionLabel}>
+              <Caption
+                variant="caption1"
+                color={p.textMuted}
+                style={styles.sheetSectionLabel}
+              >
                 Status
               </Caption>
               <View style={styles.sheetChipWrap}>
-                {(["all", "active", "completed", "locked"] as const).map((k) => {
-                  const on = statusFilter === k;
-                  const label =
-                    k === "all"
-                      ? "All (49)"
-                      : k === "active"
-                        ? "Active"
-                        : k === "completed"
-                          ? "Completed"
-                          : "Locked";
-                  return (
-                    <Pressable
-                      key={k}
-                      onPress={() => {
-                        Haptics.selectionAsync();
-                        setStatusFilter(k);
-                      }}
-                      style={[
-                        styles.sheetChip,
-                        {
-                          backgroundColor: on ? t.accent + "22" : t.background,
-                          borderColor: on ? t.accent : t.border,
-                        },
-                      ]}
-                    >
-                      <Caption
-                        variant="caption2"
-                        color={on ? t.accent : t.textSecondary}
-                        style={{ fontWeight: "700" }}
+                {(["all", "active", "completed", "locked"] as const).map(
+                  (k) => {
+                    const on = statusFilter === k;
+                    const label =
+                      k === "all"
+                        ? `All (${challenges.length || 49})`
+                        : k === "active"
+                          ? "Active"
+                          : k === "completed"
+                            ? "Completed"
+                            : "Locked";
+                    return (
+                      <Pressable
+                        key={k}
+                        onPress={() => {
+                          Haptics.selectionAsync();
+                          setStatusFilter(k);
+                        }}
+                        style={[
+                          styles.sheetChip,
+                          {
+                            backgroundColor: on ? p.brandSoft : p.screenBg,
+                            borderColor: on ? p.brand : p.surfaceBorder,
+                          },
+                        ]}
                       >
-                        {label}
-                      </Caption>
-                    </Pressable>
-                  );
-                })}
+                        <Caption
+                          variant="caption2"
+                          color={on ? p.brand : p.textSecondary}
+                          style={{ fontWeight: "700" }}
+                        >
+                          {label}
+                        </Caption>
+                      </Pressable>
+                    );
+                  },
+                )}
               </View>
             </ScrollView>
             <Pressable
               onPress={() => setFilterSheetOpen(false)}
-              style={[styles.sheetDoneBtn, { backgroundColor: t.accent }]}
+              style={[styles.sheetDoneBtn, { backgroundColor: p.brand }]}
             >
-              <Body variant="headline" color="#fff">
+              <Body variant="headline" color="#FFFFFF">
                 Done
               </Body>
             </Pressable>
           </View>
         </View>
       </Modal>
-
-      {showChallengeComplete && (
-        <Animated.View
-          entering={ZoomIn.springify().damping(16).stiffness(200)}
-          exiting={FadeOut.duration(220)}
-          style={[
-            StyleSheet.absoluteFillObject,
-            styles.celebrateBackdrop,
-          ]}
-          pointerEvents="box-none"
-        >
-          <Animated.View
-            entering={FadeInDown.delay(80).springify().damping(18)}
-            style={[styles.celebrateCard, { backgroundColor: t.card }]}
-          >
-            <PlatformSymbol
-              ios="trophy.fill"
-              material="trophy"
-              tintColor="#F59E0B"
-              size={44}
-            />
-            <Heading variant="title3" style={styles.celebrateTitle}>
-              Challenge Completed. You are leveling up.
-            </Heading>
-            <Caption variant="caption1" color={t.textSecondary} style={{ textAlign: "center" }}>
-              Your stats have been updated.
-            </Caption>
-          </Animated.View>
-        </Animated.View>
-      )}
     </View>
   );
 }
 
-// ─── Challenge Card ────────────────────────────────────────────
+// ─── Active Hero Card (Vibrant Indigo) ──────────────────────────
 
-function ChallengeCard({
+function ActiveHeroChallengeCard({
   challenge: c,
-  t,
+  p,
   onOpen,
 }: {
   challenge: Challenge;
-  t: ReturnType<typeof useAppTheme>;
-  onOpen?: () => void;
+  p: ChallengePalette;
+  onOpen: () => void;
 }) {
-  const meta = challengeMeta(c.duration);
   const cat = (c.category ?? "discipline") as ChallengeCategory;
   const cv = categoryVisual(cat);
-  const isCompleted = c.status === "completed" || !!c.completedAt;
-  const isActive = c.status === "active" || (!isCompleted && !!c.startedAt);
-  const isLocked = c.status === "locked" || (!isCompleted && !isActive);
-  const pct = isCompleted ? 100 : c.duration > 0 ? (c.progress / c.duration) * 100 : 0;
+  const tier = challengeTier(c.duration);
+  const pct =
+    c.duration > 0 ? Math.min(100, Math.round((c.progress / c.duration) * 100)) : 0;
+  const milestones = buildChallengeMilestones(c.duration);
+
+  const widthPct = useSharedValue(0);
+  useEffect(() => {
+    widthPct.value = withSpring(pct, { damping: 18, stiffness: 120 });
+  }, [pct, widthPct]);
+
+  const fillStyle = useAnimatedStyle(() => ({
+    width: `${Math.max(widthPct.value, 0)}%` as any,
+  }));
 
   return (
-    <Pressable onPress={onOpen} disabled={!onOpen}>
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: t.card,
-            borderColor: isActive ? t.accent : isCompleted ? "#10B98150" : t.border,
-            borderWidth: isActive ? 1.5 : 1,
-            opacity: isLocked ? 0.75 : 1,
-          },
-        ]}
-      >
-        {/* Header row */}
-        <View style={styles.cardHeader}>
-          <View
-            style={[
-              styles.cardIconWrap,
-              {
-                backgroundColor: isLocked
-                  ? t.border + "40"
-                  : isCompleted
-                    ? "#10B98118"
-                    : cv.color + "18",
-              },
-            ]}
-          >
+    <Pressable onPress={onOpen} style={({ pressed }) => ({ opacity: pressed ? 0.96 : 1 })}>
+      <View style={[styles.heroCard, { backgroundColor: p.brand }]}>
+        {/* Top Row: Icon + Title + Day Pill */}
+        <View style={styles.heroTopRow}>
+          <View style={styles.heroIconBox}>
             <PlatformSymbol
-              ios={isLocked ? "lock.fill" : cv.ios}
-              material={isLocked ? "lock" : cv.material}
-              tintColor={isLocked ? t.textMuted : isCompleted ? "#10B981" : cv.color}
-              size={20}
+              ios={cv.ios}
+              material={cv.material}
+              tintColor={cv.color}
+              size={24}
             />
           </View>
-          <View style={styles.cardHeaderText}>
-            <Heading variant="title3" color={isLocked ? t.textSecondary : t.textPrimary}>
+          <View style={styles.heroTitleCol}>
+            <Heading variant="title3" style={{ color: "#FFFFFF" }}>
               {c.name}
             </Heading>
-            <Caption variant="caption2" color={t.textMuted}>
-              #{c.id} · {CATEGORY_LABELS[cat]} · {meta.tier} · {c.duration} {c.duration === 1 ? "day" : "days"}
-              {c.difficulty && c.xp != null
-                ? ` · ${c.difficulty} · ${c.xp} XP`
-                : ""}
+            <Caption
+              variant="caption1"
+              color="rgba(255,255,255,0.78)"
+              style={{ fontWeight: "500" }}
+            >
+              #{c.id} · {CATEGORY_LABELS[cat]} · {tier}
             </Caption>
           </View>
-          {isCompleted && <CompletionBadge color="#10B981" />}
-          {isActive && (
-            <View
-              style={[styles.activePill, { backgroundColor: t.accent + "18" }]}
+          <View
+            style={[styles.dayPill, { backgroundColor: p.mintBright }]}
+          >
+            <Caption
+              variant="caption2"
+              color={p.mintBrightText}
+              style={{ fontWeight: "800" }}
             >
-              <Caption
-                variant="caption2"
-                color={t.accent}
-                style={{ fontWeight: "700" }}
-              >
-                Day {c.progress}/{c.duration}
-              </Caption>
-            </View>
-          )}
-          {isLocked && (
-            <View
-              style={[styles.activePill, { backgroundColor: t.border + "40" }]}
-            >
-              <Caption
-                variant="caption2"
-                color={t.textMuted}
-                style={{ fontWeight: "600" }}
-              >
-                Locked
-              </Caption>
-            </View>
-          )}
+              Day {c.progress}/{c.duration}
+            </Caption>
+          </View>
         </View>
 
         {/* Description */}
         <Body
           variant="callout"
-          color={isLocked ? t.textMuted : t.textSecondary}
-          style={styles.cardDesc}
+          color="rgba(255,255,255,0.92)"
+          style={{ fontWeight: "500" }}
         >
           {c.description}
         </Body>
 
-        {c.rules ? (
-          <View
-            style={[
-              styles.rulesBox,
-              { backgroundColor: t.background, borderColor: t.border },
-            ]}
-          >
-            <Caption variant="caption2" color={t.textMuted} style={styles.rulesLabel}>
-              RULES
+        {/* Badges Row */}
+        <View style={styles.badgeRow}>
+          <View style={styles.heroGlassPill}>
+            <Caption
+              variant="caption2"
+              color="#FFFFFF"
+              style={{ fontWeight: "700" }}
+            >
+              {c.duration} {c.duration === 1 ? "day" : "days"}
             </Caption>
-            <Body variant="footnote" color={t.textSecondary}>
-              {c.rules}
-            </Body>
           </View>
-        ) : null}
-
-        {/* Progress bar */}
-        <AnimatedProgressBar
-          pct={pct}
-          color={isCompleted ? "#10B981" : cv.color}
-          track={t.background}
-        />
-
-        {/* Footer stats */}
-        <View style={styles.cardFooter}>
-          <Caption variant="caption2" color={t.textMuted}>
-            {isCompleted ? c.duration : c.progress}/{c.duration} days
-          </Caption>
-          <Caption
-            variant="caption2"
-            color={isCompleted ? "#10B981" : cv.color}
-            style={{ fontWeight: "700" }}
-          >
-            {Math.round(pct)}%
-          </Caption>
+          <View style={styles.heroGlassPill}>
+            <Caption
+              variant="caption2"
+              color="#FFFFFF"
+              style={{ fontWeight: "700" }}
+            >
+              {formatDifficulty(c.difficulty)}
+            </Caption>
+          </View>
+          {c.xp != null && (
+            <View style={[styles.xpPill, { backgroundColor: p.xpBg }]}>
+              <Caption
+                variant="caption2"
+                color={p.xpText}
+                style={{ fontWeight: "800" }}
+              >
+                {c.xp} XP
+              </Caption>
+            </View>
+          )}
         </View>
 
-        {/* Day milestones */}
-        {(isActive || isCompleted) && (
+        {/* Progress Bar */}
+        <View style={styles.progressSection}>
+          <View style={styles.progressLabels}>
+            <Caption
+              variant="caption1"
+              color="rgba(255,255,255,0.9)"
+              style={{ fontWeight: "700" }}
+            >
+              {c.progress} / {c.duration} {c.duration === 1 ? "days" : "days"}
+            </Caption>
+            <Caption
+              variant="caption1"
+              color="#FFFFFF"
+              style={{ fontWeight: "800" }}
+            >
+              {pct}%
+            </Caption>
+          </View>
+          <View style={styles.heroProgressTrack}>
+            <Animated.View
+              style={[
+                styles.heroProgressFill,
+                { backgroundColor: p.mintBright },
+                fillStyle,
+              ]}
+            />
+          </View>
+        </View>
+
+        {/* Milestone Timeline */}
+        <View style={styles.milestoneTrackWrap}>
+          <View style={styles.milestoneLine} />
           <View style={styles.milestoneRow}>
-            {buildMilestones(c.duration).map((m) => {
-              const reached = isCompleted || c.progress >= m;
-              const dotColor = isCompleted ? "#10B981" : cv.color;
+            {milestones.map((m, idx) => {
+              const reached = c.progress >= m || idx === 0;
               return (
-                <View key={m} style={styles.milestone}>
+                <View key={m} style={styles.milestoneItem}>
                   <View
                     style={[
                       styles.milestoneDot,
                       {
-                        backgroundColor: reached ? dotColor : t.border,
-                        borderColor: reached ? dotColor : t.border,
+                        backgroundColor: reached
+                          ? p.mintBright
+                          : "rgba(255,255,255,0.32)",
                       },
                     ]}
-                  >
-                    {reached && (
-                      <PlatformSymbol
-                        ios="checkmark"
-                        material="check"
-                        tintColor="#fff"
-                        size={8}
-                      />
-                    )}
-                  </View>
+                  />
                   <Caption
                     variant="caption2"
-                    color={reached ? dotColor : t.textMuted}
+                    color={
+                      reached ? "#FFFFFF" : "rgba(255,255,255,0.7)"
+                    }
+                    style={{ fontWeight: "700" }}
                   >
                     {m}d
                   </Caption>
@@ -726,303 +745,344 @@ function ChallengeCard({
               );
             })}
           </View>
-        )}
+        </View>
 
-        {/* Informative status banners (NO manual buttons - automated progression) */}
-        <View style={styles.cardActions}>
-          {isActive && (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: spacing.sm,
-                backgroundColor: t.accent + "12",
-                borderColor: t.accent + "30",
-                borderWidth: 1,
-                paddingVertical: spacing.sm,
-                paddingHorizontal: spacing.md,
-                borderRadius: radius.md,
-                width: "100%",
-              }}
-            >
-              <PlatformSymbol
-                ios="bolt.fill"
-                material="flash-on"
-                tintColor={t.accent}
-                size={16}
-              />
-              <Caption
-                variant="caption1"
-                color={t.accent}
-                style={{ flex: 1, fontWeight: "600" }}
-              >
-                Auto-tracks with daily habit checklist (≥50%). Miss a day and progress restarts from day 0.
-              </Caption>
-            </View>
-          )}
-
-          {isLocked && (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: spacing.sm,
-                backgroundColor: t.background,
-                borderColor: t.border,
-                borderWidth: 1,
-                paddingVertical: spacing.sm,
-                paddingHorizontal: spacing.md,
-                borderRadius: radius.md,
-                width: "100%",
-              }}
-            >
-              <PlatformSymbol
-                ios="lock.fill"
-                material="lock"
-                tintColor={t.textMuted}
-                size={14}
-              />
-              <Caption
-                variant="caption2"
-                color={t.textMuted}
-                style={{ flex: 1 }}
-              >
-                Unlocks automatically when Challenge #{c.id - 1} is completed.
-              </Caption>
-            </View>
-          )}
-
-          {isCompleted && (
-            <View
-              style={[
-                styles.completedBanner,
-                { backgroundColor: "#10B98115", width: "100%" },
-              ]}
-            >
-              <PlatformSymbol
-                ios="checkmark.seal.fill"
-                material="check-decagram"
-                tintColor="#10B981"
-                size={18}
-              />
-              <Body variant="bodyMedium" color="#10B981">
-                Challenge Complete! (+{c.xp ?? 25} XP)
-              </Body>
-            </View>
-          )}
+        {/* Translucent Auto-Track Info Box */}
+        <View style={styles.heroInfoBox}>
+          <PlatformSymbol
+            ios="bolt.fill"
+            material="bolt"
+            tintColor="#FDE047"
+            size={16}
+          />
+          <Caption
+            variant="caption1"
+            color="rgba(255,255,255,0.92)"
+            style={{ flex: 1, lineHeight: 18 }}
+          >
+            Auto-tracks with your daily habit checklist (50% or more). Miss a
+            day and progress restarts from day 0.
+          </Caption>
         </View>
       </View>
     </Pressable>
   );
 }
 
-// ─── Animated Progress Bar ─────────────────────────────────────
+// ─── Compact Row Card (Up Next / Locked / Completed) ───────────
 
-function AnimatedProgressBar({
-  pct,
-  color,
-  track,
+function CompactChallengeRow({
+  challenge: c,
+  p,
+  onOpen,
 }: {
-  pct: number;
-  color: string;
-  track: string;
+  challenge: Challenge;
+  p: ChallengePalette;
+  onOpen: () => void;
 }) {
-  const width = useSharedValue(0);
-
-  useEffect(() => {
-    width.value = withSpring(pct / 100, { damping: 20, stiffness: 100 });
-  }, [pct]);
-
-  const fillStyle = useAnimatedStyle(() => ({
-    width: `${Math.min(width.value * 100, 100)}%`,
-  }));
+  const isCompleted = c.status === "completed" || !!c.completedAt;
+  const cat = (c.category ?? "discipline") as ChallengeCategory;
+  const cv = categoryVisual(cat);
 
   return (
-    <View style={[styles.progressTrack, { backgroundColor: track }]}>
-      <Animated.View
-        style={[styles.progressFill, { backgroundColor: color }, fillStyle]}
-      />
-    </View>
-  );
-}
-
-// ─── Completion Badge ──────────────────────────────────────────
-
-function CompletionBadge({ color }: { color: string }) {
-  return (
-    <Animated.View
-      entering={ZoomIn.springify()}
-      style={[styles.badge, { backgroundColor: color + "22" }]}
+    <Pressable
+      onPress={onOpen}
+      style={({ pressed }) => ({ opacity: pressed ? 0.85 : 1 })}
     >
-      <PlatformSymbol
-        ios="checkmark.seal.fill"
-        material="check-decagram"
-        tintColor={color}
-        size={20}
-      />
-    </Animated.View>
-  );
-}
-
-// ─── Hero Stat ─────────────────────────────────────────────────
-
-function HeroStat({
-  label,
-  value,
-  color,
-  t,
-}: {
-  label: string;
-  value: number;
-  color: string;
-  t: ReturnType<typeof useAppTheme>;
-}) {
-  return (
-    <View style={styles.heroStat}>
-      <Heading variant="title2" color={color}>
-        {value}
-      </Heading>
-      <Caption variant="caption2" color={t.textMuted}>
-        {label}
-      </Caption>
-    </View>
-  );
-}
-
-// ─── Section Label ─────────────────────────────────────────────
-
-function SectionLabel({
-  label,
-  color,
-  t,
-}: {
-  label: string;
-  color: string;
-  t: ReturnType<typeof useAppTheme>;
-}) {
-  return (
-    <View style={styles.sectionLabel}>
-      <View style={[styles.sectionDot, { backgroundColor: color }]} />
-      <Caption
-        variant="footnote"
-        color={t.textMuted}
-        style={{ fontWeight: "700", letterSpacing: 1 }}
+      <View
+        style={[
+          styles.compactCard,
+          { backgroundColor: p.surface, borderColor: p.surfaceBorder },
+        ]}
       >
-        {label}
-      </Caption>
-    </View>
+        <View
+          style={[
+            styles.compactIconBox,
+            {
+              backgroundColor: isCompleted ? p.mintBadgeBg : p.slateSoftBg,
+            },
+          ]}
+        >
+          <PlatformSymbol
+            ios={isCompleted ? "checkmark.seal.fill" : "lock"}
+            material={isCompleted ? "verified" : "lock-outline"}
+            tintColor={isCompleted ? p.mintBadgeText : p.textSecondary}
+            size={20}
+          />
+        </View>
+
+        <View style={styles.compactTextCol}>
+          <Body
+            variant="callout"
+            color={p.textPrimary}
+            style={{ fontWeight: "700" }}
+            numberOfLines={1}
+          >
+            {c.name}
+          </Body>
+          <Caption
+            variant="caption1"
+            color={p.textSecondary}
+            numberOfLines={2}
+          >
+            #{c.id} · {c.duration}-day {CATEGORY_LABELS[cat].toLowerCase()} ·{" "}
+            {formatDifficulty(c.difficulty)}
+            {c.xp != null ? ` · ${c.xp} XP` : ""}
+          </Caption>
+        </View>
+
+        <View
+          style={[
+            styles.statusPill,
+            {
+              backgroundColor: isCompleted ? p.mintBadgeBg : p.slateSoftBg,
+            },
+          ]}
+        >
+          <Caption
+            variant="caption2"
+            color={isCompleted ? p.mintBadgeText : p.slateSoftText}
+            style={{ fontWeight: "700" }}
+          >
+            {isCompleted ? "Done" : "Locked"}
+          </Caption>
+        </View>
+      </View>
+    </Pressable>
   );
 }
 
-// ─── Milestone builder ─────────────────────────────────────────
-
-function buildMilestones(duration: number): number[] {
-  if (duration <= 7) return [1, 3, 5, 7];
-  if (duration <= 30) return [1, 7, 14, 21, 30];
-  return [1, 7, 30, 60, 90,120,150,180];
-}
-
-// ─── Styles ────────────────────────────────────────────────────
+// ─── Styles ─────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
   screenHeader: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: spacing.xl,
+    paddingHorizontal: spacing.lg,
     paddingBottom: spacing.md,
+    gap: 12,
   },
-  content: {
-    padding: spacing.xl,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing["5xl"],
-    gap: spacing.lg,
-  },
-
-  // Hero
-  hero: {
+  menuBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     alignItems: "center",
-    paddingVertical: spacing["2xl"],
-    paddingHorizontal: spacing.xl,
-    borderRadius: radius["2xl"],
-    gap: spacing.sm,
+    justifyContent: "center",
+    ...cardShadow,
   },
-  heroTrophyRow: {
-    marginBottom: spacing.xs,
+  headerTextCol: {
+    flex: 1,
+    gap: 1,
   },
-  heroGlow: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
+  trophyBadge: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
   },
-  heroStats: {
-    flexDirection: "row",
+  loaderWrap: {
+    flex: 1,
     alignItems: "center",
+    justifyContent: "center",
+    paddingBottom: 96,
+  },
+  content: {
+    paddingHorizontal: spacing.lg,
     gap: spacing.lg,
-    marginTop: spacing.md,
-  },
-  heroStat: {
-    alignItems: "center",
-    gap: spacing.xxs,
-  },
-  heroDivider: {
-    width: 1,
-    height: 24,
   },
 
-  // Sections
-  section: {
-    gap: spacing.md,
-  },
-  sectionLabel: {
+  statsCard: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.sm,
-    marginBottom: spacing.xs,
+    paddingVertical: 16,
+    borderRadius: 22,
+    borderWidth: 1,
+    ...cardShadow,
   },
-  sectionDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+  statCol: {
+    flex: 1,
+    alignItems: "center",
+    gap: 2,
+  },
+  statDivider: {
+    width: 1,
+    height: 30,
   },
 
   searchFilterRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.sm,
+    gap: 10,
   },
   searchField: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radius.lg,
+    gap: 8,
+    paddingHorizontal: 14,
+    height: 46,
+    borderRadius: 23,
     borderWidth: 1,
+    ...cardShadow,
   },
   searchInput: {
     flex: 1,
-    fontSize: 16,
-    paddingVertical: spacing.xs,
+    fontSize: 15,
+    paddingVertical: 6,
   },
   filterButton: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.xs,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radius.lg,
+    gap: 6,
+    paddingHorizontal: 16,
+    height: 46,
+    borderRadius: 23,
     borderWidth: 1,
+    ...cardShadow,
   },
-  filterChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+
+  section: {
+    gap: 12,
+  },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 2,
+  },
+
+  heroCard: {
+    borderRadius: 26,
+    padding: 20,
+    gap: 14,
+    ...heroBrandShadow,
+  },
+  heroTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  heroIconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  heroTitleCol: {
+    flex: 1,
+    gap: 2,
+  },
+  dayPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
     borderRadius: radius.full,
-    borderWidth: 1,
   },
+  badgeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  heroGlassPill: {
+    backgroundColor: "rgba(255,255,255,0.18)",
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+  },
+  xpPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+  },
+  progressSection: {
+    gap: 8,
+  },
+  progressLabels: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  heroProgressTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "rgba(255,255,255,0.22)",
+    overflow: "hidden",
+  },
+  heroProgressFill: {
+    height: 8,
+    borderRadius: 4,
+  },
+  milestoneTrackWrap: {
+    position: "relative",
+    paddingTop: 2,
+  },
+  milestoneLine: {
+    position: "absolute",
+    top: 8,
+    left: 16,
+    right: 16,
+    height: 2,
+    backgroundColor: "rgba(255,255,255,0.22)",
+  },
+  milestoneRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  milestoneItem: {
+    alignItems: "center",
+    gap: 6,
+  },
+  milestoneDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+  },
+  heroInfoBox: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+    backgroundColor: "rgba(255,255,255,0.14)",
+    borderRadius: 16,
+    padding: 14,
+  },
+
+  compactCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 14,
+    borderRadius: 20,
+    borderWidth: 1,
+    ...cardShadow,
+  },
+  compactIconBox: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  compactTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  statusPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.full,
+  },
+
+  emptyCard: {
+    padding: spacing.xl,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: "center",
+  },
+
   sheetRoot: {
     flex: 1,
     justifyContent: "flex-end",
@@ -1031,191 +1091,46 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.45)",
   },
   sheetCard: {
-    borderTopLeftRadius: radius["2xl"],
-    borderTopRightRadius: radius["2xl"],
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
     paddingHorizontal: spacing.xl,
-    paddingTop: spacing.md,
-    maxHeight: "88%",
-  },
-  sheetScroll: {
-    maxHeight: 420,
+    paddingTop: spacing.sm,
+    maxHeight: "76%",
   },
   sheetGrab: {
-    alignSelf: "center",
     width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: "rgba(128,128,128,0.35)",
+    alignSelf: "center",
     marginBottom: spacing.md,
   },
   sheetTitle: {
     marginBottom: spacing.md,
   },
+  sheetScroll: {
+    maxHeight: 380,
+  },
   sheetSectionLabel: {
+    fontWeight: "700",
+    marginTop: spacing.sm,
     marginBottom: spacing.sm,
-    marginTop: spacing.xs,
   },
   sheetChipWrap: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: spacing.sm,
-    marginBottom: spacing.md,
+    marginBottom: spacing.sm,
   },
   sheetChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: radius.full,
     borderWidth: 1,
   },
   sheetDoneBtn: {
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: spacing.md,
-    borderRadius: radius.lg,
-    marginTop: spacing.sm,
-  },
-  emptyCard: {
     marginTop: spacing.md,
-    padding: spacing.xl,
-    borderRadius: radius.xl,
-  },
-
-  // Card
-  card: {
-    borderRadius: radius.xl,
-    padding: spacing.xl,
-    gap: spacing.md,
-  },
-  cardHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-  },
-  cardIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.md,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  cardHeaderText: {
-    flex: 1,
-    gap: spacing.xxs,
-  },
-  cardDesc: {
-    marginTop: -spacing.xs,
-  },
-  rulesBox: {
-    padding: spacing.md,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: spacing.xs,
-  },
-  rulesLabel: {
-    fontWeight: "700",
-    letterSpacing: 0.8,
-  },
-  cardFooter: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  cardActions: {
-    gap: spacing.sm,
-  },
-
-  // Progress
-  progressTrack: {
-    height: 8,
-    borderRadius: 4,
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: "100%",
-    borderRadius: 4,
-  },
-
-  // Milestones
-  milestoneRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  milestone: {
-    alignItems: "center",
-    gap: spacing.xxs,
-  },
-  milestoneDot: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  // Active pill
-  activePill: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
+    paddingVertical: 14,
     borderRadius: radius.full,
-  },
-
-  // Badge
-  badge: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
     alignItems: "center",
-    justifyContent: "center",
-  },
-
-  // Log day
-  logDayBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    paddingVertical: spacing.md,
-    borderRadius: radius.lg,
-  },
-
-  // Completed banner
-  completedBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    paddingVertical: spacing.md,
-    borderRadius: radius.lg,
-  },
-
-  // Reset
-  resetBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.xs,
-    paddingVertical: spacing.sm,
-  },
-
-  celebrateBackdrop: {
-    backgroundColor: "rgba(0,0,0,0.45)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: spacing.xl,
-    zIndex: 50,
-  },
-  celebrateCard: {
-    borderRadius: radius["2xl"],
-    padding: spacing["2xl"],
-    alignItems: "center",
-    gap: spacing.md,
-    maxWidth: 320,
-    width: "100%",
-  },
-  celebrateTitle: {
-    textAlign: "center",
-    lineHeight: 26,
   },
 });

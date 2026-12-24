@@ -51,6 +51,8 @@ export interface AchievementDefinition {
   type: AchievementUnlockType;
 }
 
+export type AchievementCategoryTag = 'mental' | 'spiritual' | 'physical' | 'discipline' | 'gym' | 'diet';
+
 export interface Habit {
   id: number;
   name: string;
@@ -81,6 +83,8 @@ export interface Habit {
   usefulnessRating?: number;
   /** Multi-factor effectiveness score (0 to 100) */
   effectivenessScore?: number;
+  /** Optional achievement category link so custom-named habits count toward badges */
+  achievementCategory?: AchievementCategoryTag;
   /** Soft archival flag */
   archived?: boolean;
 }
@@ -281,6 +285,16 @@ export interface SpiritualChallengeDashboard extends SpiritualChallengeDef {
 
 export type MealQuality = 'healthy' | 'junk';
 
+export type DietMealTag =
+  | 'sugarFree'
+  | 'noSoda'
+  | 'hasProtein'
+  | 'hasVeggies'
+  | 'hasFruit'
+  | 'waterBeforeMeal'
+  | 'homeCooked'
+  | 'sunnahThirds';
+
 export interface DietMeal {
   id: number;
   date: string;
@@ -289,6 +303,8 @@ export interface DietMeal {
   overeating: number; // 0 | 1
   /** Hour of day (0–23) when the meal was eaten — used for late-eating insights. */
   hour: number;
+  /** Optional granular diet achievement tags. */
+  tags?: DietMealTag[];
 }
 
 export interface DietRules {
@@ -309,6 +325,10 @@ export interface ExerciseEntry {
   date: string;
   type: string;
   durationMinutes: number;
+  sets?: number;
+  reps?: number;
+  weightKg?: number;
+  isPR?: boolean;
 }
 
 export interface UrgeLog {
@@ -317,6 +337,93 @@ export interface UrgeLog {
   intensity: number;
   triggerTag: string;
   note: string;
+}
+
+export type UrgeTriggerKey =
+  | 'bored'
+  | 'lonely'
+  | 'stressed'
+  | 'tired'
+  | 'late_night'
+  | 'anxious'
+  | 'angry'
+  | 'idle_scrolling';
+
+export type UrgeStepKind =
+  | 'breathing'
+  | 'pushups'
+  | 'squats'
+  | 'call'
+  | 'walk'
+  | 'prayer'
+  | 'wudu'
+  | 'ground'
+  | 'dhikr'
+  | 'cold_water'
+  | 'stretch';
+
+export type UrgePlanTier = 'quick' | 'steady' | 'strong';
+
+export interface UrgeRecheckEntry {
+  afterStepId: string;
+  afterStepLabel: string;
+  value: number;
+  timestamp: string;
+}
+
+export interface UrgeStepLogEntry {
+  stepId: string;
+  kind: UrgeStepKind;
+  title: string;
+  durationLabel: string;
+  durationSeconds: number;
+  status: 'done' | 'skipped';
+  repsCompleted?: number;
+}
+
+export interface UrgeSharePrefs {
+  steps: boolean;
+  strength: boolean;
+  time: boolean;
+  why: boolean;
+}
+
+export interface UrgeSupportContact {
+  name: string;
+  phone: string;
+}
+
+export interface UrgeGentleReminderPref {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+}
+
+export type UrgeSessionStatus = 'resisted' | 'logged_only' | 'left_early';
+
+export interface UrgeSessionRecord {
+  id: number;
+  startedAt: string;
+  endedAt: string;
+  durationSeconds: number;
+  triggers: UrgeTriggerKey[];
+  location: Mode;
+  startIntensity: number;
+  endIntensity: number;
+  plannedSteps: string[];
+  completedSteps: string[];
+  skippedSteps: string[];
+  helpedMost: string[];
+  focusLockUsed: boolean;
+  xpEarned: number;
+  status: UrgeSessionStatus;
+  supportContactCalled: boolean;
+  supportContactNotified: boolean;
+  /** v2 adaptive plan & history details (optional for backward compatibility) */
+  planTier?: UrgePlanTier;
+  rechecks?: UrgeRecheckEntry[];
+  stepLogs?: UrgeStepLogEntry[];
+  sharePrefs?: UrgeSharePrefs;
 }
 
 export interface DailyReset {

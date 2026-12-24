@@ -2,7 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { type DrawerNavigationProp } from "@react-navigation/drawer";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Platform,
@@ -18,15 +18,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
 import { HabitsLoadingSkeleton } from "@/components/HabitSkeleton";
-import { PlatformSymbol, type MaterialIconName } from "@/components/PlatformSymbol";
+import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { todayISO } from "@/lib/dateUtils";
 import { getCurrentFirebaseUser } from "@/lib/firebase";
+import { syncFirestoreAchievements } from "@/lib/firestoreAchievements";
 import {
   getChallenges,
-  getDailyIntervention,
   getModeStreak,
   getTodayHabits,
-  recordDailyInterventionAction,
   syncAutoChallengeProgress,
   toggleHabit
 } from "@/lib/firestoreDatabase";
@@ -177,7 +176,6 @@ export default function TodayScreen() {
   const [loadingHabits, setLoadingHabits] = useState(true);
   const [homeStreak, setHomeStreak] = useState(0);
   const [hostelStreak, setHostelStreak] = useState(0);
-  const [urgeToolsOn, setUrgeToolsOn] = useState(false);
   const [activeChallenge, setActiveChallenge] = useState<Challenge | null>(null);
   const scrollRef = useScrollToTopOnTabFocus();
 
@@ -282,6 +280,23 @@ export default function TodayScreen() {
         );
       }
       await loadHabits(true, selectedDate, true);
+
+      // Real-time Achievement Unlocked celebration when user checks off a habit
+      if (nextCompleted) {
+        syncFirestoreAchievements()
+          .then((newly) => {
+            if (newly.length > 0) {
+              router.push({
+                pathname: "/achievementUnlocked",
+                params: {
+                  id: newly[0],
+                  queue: newly.join(","),
+                },
+              } as any);
+            }
+          })
+          .catch(() => { });
+      }
     } catch (e) {
       console.error("Failed to toggle habit:", e);
       setHabits(previousHabits);
@@ -480,11 +495,11 @@ export default function TodayScreen() {
         </View>
       </View>
 
-      {/* ─── 5. Urge / Recovery Alert Card ────────────────────────── */}
+      {/* ─── 5. Urge / Recovery Alert Card -> Full-screen Urge Mode ── */}
       <Pressable
         onPress={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-          setUrgeToolsOn((prev) => !prev);
+          router.push("/urgeMode" as any);
         }}
         style={({ pressed }) => [styles.urgeCard, pressed && { opacity: 0.92 }]}
       >
@@ -493,22 +508,14 @@ export default function TodayScreen() {
         </View>
         <View style={styles.urgeTextBox}>
           <Text style={styles.urgeTitle}>Feeling an urge?</Text>
-          <Text style={styles.urgeSubtitle}>Open recovery actions and log it</Text>
+          <Text style={styles.urgeSubtitle}>Open Urge Mode — guided 5-step reset</Text>
         </View>
         <Ionicons
-          name={urgeToolsOn ? "chevron-down" : "chevron-forward"}
+          name="chevron-forward"
           size={18}
           color="#94A3B8"
         />
       </Pressable>
-
-      {/* Expandable Recovery Actions Panel */}
-      <UrgeRecoveryPanel
-        visible={urgeToolsOn}
-        onLogged={() => loadHabits(true)}
-        onAllComplete={() => setUrgeToolsOn(false)}
-        t={t}
-      />
 
       {/* Focus lock reminder if triggered */}
       {focusLock && frequentOpenWarning && (
@@ -526,7 +533,7 @@ export default function TodayScreen() {
       </View>
 
       {loadingHabits ? (
-        <HabitsLoadingSkeleton />
+        <HabitsLoadingSkeleton count={4} variant="grid" tone="light" />
       ) : habits.length === 0 ? (
         <View style={styles.emptyStateCard}>
           <Ionicons name="sparkles-outline" size={32} color="#94A3B8" />
@@ -636,161 +643,6 @@ function HabitGridCard({
         )}
       </View>
     </Pressable>
-  );
-}
-
-// ─── Recovery Actions Data & Panel ─────────────────────────────
-
-const RECOVERY_ACTIONS = [
-  {
-    label: "Walk 10 minutes",
-    icon: { ios: "figure.walk", android: "directions-walk", web: "directions-walk" },
-    material: "directions-walk" as MaterialIconName,
-    color: "#34D399",
-  },
-  {
-    label: "Do pushups",
-    icon: { ios: "figure.strengthtraining.traditional", android: "fitness-center", web: "fitness-center" },
-    material: "fitness-center",
-    color: "#22D3EE",
-  },
-  {
-    label: "Cold shower",
-    icon: { ios: "drop.fill", android: "water-drop", web: "water-drop" },
-    material: "water-drop",
-    color: "#60A5FA",
-  },
-  {
-    label: "Read Quran",
-    icon: { ios: "book.fill", android: "menu-book", web: "menu-book" },
-    material: "menu-book",
-    color: "#4ADE80",
-  },
-  {
-    label: "Pray",
-    icon: { ios: "moon.stars.fill", android: "self-improvement", web: "self-improvement" },
-    material: "hands-pray",
-    color: "#A78BFA",
-  },
-  {
-    label: "Deep breathing",
-    icon: { ios: "wind", android: "air", web: "air" },
-    material: "air",
-    color: "#F472B6",
-  },
-];
-
-function UrgeRecoveryPanel({
-  visible,
-  onLogged,
-  onAllComplete,
-  t,
-}: {
-  visible: boolean;
-  onLogged: () => void;
-  onAllComplete: () => void;
-  t: ReturnType<typeof useAppTheme>;
-}) {
-  const [completedActions, setCompletedActions] = useState<Set<string>>(new Set());
-
-  useEffect(() => {
-    if (visible) {
-      getDailyIntervention()
-        .then((doc) => {
-          if (doc && Array.isArray(doc.actions)) {
-            const doneLabels = doc.actions
-              .filter((a) => a.completed)
-              .map((a) => a.action || a.actionName)
-              .filter(Boolean) as string[];
-            if (doneLabels.length > 0) {
-              setCompletedActions(new Set(doneLabels));
-            }
-          }
-        })
-        .catch(() => { });
-    }
-  }, [visible]);
-
-  if (!visible) return null;
-
-  const handlePickAction = async (label: string) => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
-    let nextSize = 0;
-    setCompletedActions((prev) => {
-      const next = new Set(prev).add(label);
-      nextSize = next.size;
-      return next;
-    });
-
-    onLogged();
-
-    try {
-      await recordDailyInterventionAction(label, RECOVERY_ACTIONS.length);
-    } catch (e) {
-      console.warn("Failed to record recovery intervention:", e);
-    }
-
-    if (nextSize >= RECOVERY_ACTIONS.length) {
-      Alert.alert(
-        "Proud of you",
-        "Congratulations — you completed the full recovery plan. That urge is done. Stay strong.",
-        [{ text: "Alhamdulillah", onPress: onAllComplete }],
-      );
-    }
-  };
-
-  return (
-    <Animated.View entering={FadeInDown.duration(280)} style={styles.urgePanel}>
-      <Text style={[styles.urgePanelTitle, { color: t.textPrimary }]}>
-        Pick a recovery action
-      </Text>
-      <View style={styles.actionList}>
-        {RECOVERY_ACTIONS.map((action, i) => {
-          const done = completedActions.has(action.label);
-          return (
-            <Animated.View
-              key={action.label}
-              entering={FadeInDown.delay(i * 40).springify().damping(18)}
-            >
-              <Pressable
-                style={[
-                  styles.actionRow,
-                  { backgroundColor: done ? action.color + "18" : "#FFFFFF" },
-                  done && { borderColor: action.color, borderWidth: 1 },
-                ]}
-                onPress={() => !done && handlePickAction(action.label)}
-                disabled={done}
-              >
-                <View style={[styles.actionIcon, { backgroundColor: action.color + "22" }]}>
-                  <PlatformSymbol
-                    ios={action.icon.ios}
-                    material={action.material}
-                    tintColor={action.color}
-                    size={18}
-                  />
-                </View>
-                <Text style={[styles.actionLabel, { opacity: done ? 0.55 : 1, color: t.textPrimary }]}>
-                  {action.label}
-                </Text>
-                {done ? (
-                  <View style={[styles.actionCheck, { backgroundColor: action.color }]}>
-                    <PlatformSymbol ios="checkmark" material="check" tintColor="#fff" size={12} />
-                  </View>
-                ) : (
-                  <PlatformSymbol
-                    ios="chevron.right"
-                    material="chevron-right"
-                    tintColor={t.textMuted}
-                    size={14}
-                  />
-                )}
-              </Pressable>
-            </Animated.View>
-          );
-        })}
-      </View>
-    </Animated.View>
   );
 }
 

@@ -13,6 +13,7 @@ import * as Haptics from "expo-haptics";
 import { useFocusEffect, useNavigation } from "expo-router";
 import { type DrawerNavigationProp } from "@react-navigation/drawer";
 
+import { HabitLoader } from "@/components/HabitLoader";
 import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { Body, Caption, Heading } from "@/components/Typography";
 import { DayRankingCard } from "@/components/analytics/DayRankingCard";
@@ -147,10 +148,7 @@ export default function StreaksScreen() {
       {/* ─── Scroll Content ────────────────────────────── */}
       {loading && !refreshing ? (
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#00F5A0" />
-          <Caption variant="footnote" color="#64748B" style={{ marginTop: spacing.sm }}>
-            Aggregating performance ground truth...
-          </Caption>
+          <HabitLoader size={124} />
         </View>
       ) : report ? (
         <ScrollView

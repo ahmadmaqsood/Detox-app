@@ -1,4 +1,20 @@
 import type { UserContext } from "./contextBuilder";
+import {
+  generateGroqReply,
+  isGroqConfigured,
+  type CoachFocusScope,
+} from "./groqService";
+import {
+  buildHealthReportReference,
+  buildOfflineReportFallbackReply,
+} from "./health/healthReportContext";
+import type { CoachExchange } from "./types";
+
+export interface HybridCoachResult {
+  reply: string;
+  source: "groq" | "local";
+  model?: string;
+}
 
 // ─── Personality: Direct. No excuses. Action-oriented. ────────
 
@@ -253,4 +269,128 @@ export function getAutoMessage(context: UserContext): string | null {
   }
 
   return null;
+}
+
+/**
+ * Returns a local rule-engine coaching signal when a core Detox keyword matches
+ * (urge, relapse, motivation, distraction, screen time, streak), or undefined
+ * for open-ended conversation. Used both for hybrid AI guidance and offline fallback.
+ */
+function getMatchedKeywordSignal(
+  message: string,
+  context: UserContext,
+): string | undefined {
+  if (
+    matches(message, URGE_WORDS) ||
+    matches(message, RELAPSE_WORDS) ||
+    matches(message, MOTIVATION_WORDS) ||
+    matches(message, DISTRACTION_WORDS) ||
+    matches(message, SCREEN_WORDS) ||
+    matches(message, STREAK_WORDS)
+  ) {
+    return generateResponse(message, context);
+  }
+  return undefined;
+}
+
+/**
+ * Hybrid AI Coach Engine:
+ * 1. Uses Groq LLM with live Detox App user data (today's habits, 14-day history,
+ *    streaks, missed habits, screen time, risk, urges, relapses), conversation history,
+ *    strict Detox-only guardrails, and automatic language matching.
+ * 2. Blends local keyword-engine signals when core triggers (urge/relapse/distraction)
+ *    are detected so coaching stays consistent.
+ * 3. Seamlessly falls back to the local rule-based engine if offline, rate-limited,
+ *    or if the API errors — guaranteeing zero downtime.
+ */
+export async function generateHybridResponse(params: {
+  message: string;
+  context: UserContext;
+  history?: CoachExchange[];
+  focusScope?: CoachFocusScope;
+  healthReportContext?: string;
+  signal?: AbortSignal;
+}): Promise<HybridCoachResult> {
+  const {
+    message,
+    context,
+    history = [],
+    focusScope = "general",
+    healthReportContext,
+    signal,
+  } = params;
+
+  if (focusScope === "health_report") {
+    const bundle = await buildHealthReportReference();
+    const refBlock = healthReportContext || bundle.promptBlock;
+
+    if (!isGroqConfigured()) {
+      return {
+        reply: buildOfflineReportFallbackReply(bundle),
+        source: "local",
+      };
+    }
+
+    try {
+      const result = await generateGroqReply({
+        message,
+        context,
+        history,
+        focusScope: "health_report",
+        healthReportContext: refBlock,
+        signal,
+      });
+      return {
+        reply: result.reply,
+        source: "groq",
+        model: result.model,
+      };
+    } catch (err: any) {
+      if (signal?.aborted || err?.message === "REQUEST_ABORTED") {
+        throw err;
+      }
+      console.warn(
+        "[AI Engine] Health Report Groq unavailable, using live data fallback:",
+        err?.message ?? err,
+      );
+      return {
+        reply: buildOfflineReportFallbackReply(bundle),
+        source: "local",
+      };
+    }
+  }
+
+  const localSignal = getMatchedKeywordSignal(message, context);
+
+  if (!isGroqConfigured()) {
+    return {
+      reply: generateResponse(message, context),
+      source: "local",
+    };
+  }
+
+  try {
+    const result = await generateGroqReply({
+      message,
+      context,
+      history,
+      localSignal,
+      focusScope: "general",
+      signal,
+    });
+    return {
+      reply: result.reply,
+      source: "groq",
+      model: result.model,
+    };
+  } catch (err: any) {
+    if (signal?.aborted || err?.message === "REQUEST_ABORTED") {
+      throw err;
+    }
+    console.warn("[AI Engine] Groq unavailable, falling back to local coach:", err?.message ?? err);
+    return {
+      reply: generateResponse(message, context),
+      source: "local",
+    };
+  }
 }

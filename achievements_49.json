@@ -1,0 +1,786 @@
+[
+  {
+    "number": 1,
+    "id": "streak_1",
+    "category": "streak",
+    "type": "streak",
+    "title": "Day One",
+    "description": "Start your journey (1 day)",
+    "duration": 1,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "flame",
+      "android": "whatshot",
+      "web": "whatshot"
+    }
+  },
+  {
+    "number": 2,
+    "id": "streak_3",
+    "category": "streak",
+    "type": "streak",
+    "title": "Spark",
+    "description": "3-day streak",
+    "duration": 3,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "flame",
+      "android": "local_fire_department",
+      "web": "local_fire_department"
+    }
+  },
+  {
+    "number": 3,
+    "id": "streak_5",
+    "category": "streak",
+    "type": "streak",
+    "title": "Warming Up",
+    "description": "5-day streak",
+    "duration": 5,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "flame.fill",
+      "android": "whatshot",
+      "web": "whatshot"
+    }
+  },
+  {
+    "number": 4,
+    "id": "streak_7",
+    "category": "streak",
+    "type": "streak",
+    "title": "Week Strong",
+    "description": "7-day streak",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "bolt.fill",
+      "android": "flash_on",
+      "web": "flash_on"
+    }
+  },
+  {
+    "number": 5,
+    "id": "streak_10",
+    "category": "streak",
+    "type": "streak",
+    "title": "Double Digits",
+    "description": "10-day streak",
+    "duration": 10,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "star.fill",
+      "android": "grade",
+      "web": "grade"
+    }
+  },
+  {
+    "number": 6,
+    "id": "streak_14",
+    "category": "streak",
+    "type": "streak",
+    "title": "2 Weeks Lock",
+    "description": "14-day streak",
+    "duration": 14,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "lock.fill",
+      "android": "lock",
+      "web": "lock"
+    }
+  },
+  {
+    "number": 7,
+    "id": "streak_21",
+    "category": "streak",
+    "type": "streak",
+    "title": "Habit Formed",
+    "description": "21-day streak",
+    "duration": 21,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "checkmark.circle",
+      "android": "task_alt",
+      "web": "task_alt"
+    }
+  },
+  {
+    "number": 8,
+    "id": "streak_30",
+    "category": "streak",
+    "type": "streak",
+    "title": "1 Month Strong",
+    "description": "30-day streak",
+    "duration": 30,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "calendar",
+      "android": "calendar_month",
+      "web": "calendar_month"
+    }
+  },
+  {
+    "number": 9,
+    "id": "streak_45",
+    "category": "streak",
+    "type": "streak",
+    "title": "Locked In",
+    "description": "45-day streak",
+    "duration": 45,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "shield.fill",
+      "android": "security",
+      "web": "security"
+    }
+  },
+  {
+    "number": 10,
+    "id": "streak_60",
+    "category": "streak",
+    "type": "streak",
+    "title": "Unbreakable",
+    "description": "60-day streak",
+    "duration": 60,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "flame.circle.fill",
+      "android": "local_fire_department",
+      "web": "local_fire_department"
+    }
+  },
+  {
+    "number": 11,
+    "id": "streak_90",
+    "category": "streak",
+    "type": "streak",
+    "title": "Monk Mode",
+    "description": "90-day streak",
+    "duration": 90,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "brain.head.profile",
+      "android": "psychology",
+      "web": "psychology"
+    }
+  },
+  {
+    "number": 12,
+    "id": "streak_120",
+    "category": "streak",
+    "type": "streak",
+    "title": "Warrior",
+    "description": "120-day streak",
+    "duration": 120,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "shield.lefthalf.fill",
+      "android": "security",
+      "web": "security"
+    }
+  },
+  {
+    "number": 13,
+    "id": "streak_150",
+    "category": "streak",
+    "type": "streak",
+    "title": "Legend",
+    "description": "150-day streak",
+    "duration": 150,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "crown.fill",
+      "android": "workspace_premium",
+      "web": "workspace_premium"
+    }
+  },
+  {
+    "number": 14,
+    "id": "streak_180",
+    "category": "streak",
+    "type": "streak",
+    "title": "Reborn",
+    "description": "180-day streak",
+    "duration": 180,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "sun.max.fill",
+      "android": "wb_sunny",
+      "web": "wb_sunny"
+    }
+  },
+  {
+    "number": 15,
+    "id": "detox_1",
+    "category": "detox",
+    "type": "detox",
+    "title": "Clean Start",
+    "description": "1 day clean",
+    "duration": 1,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "sparkles",
+      "android": "auto_awesome",
+      "web": "auto_awesome"
+    }
+  },
+  {
+    "number": 16,
+    "id": "detox_3",
+    "category": "detox",
+    "type": "detox",
+    "title": "Resisting",
+    "description": "3 days clean",
+    "duration": 3,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "shield",
+      "android": "shield",
+      "web": "shield"
+    }
+  },
+  {
+    "number": 17,
+    "id": "detox_7",
+    "category": "detox",
+    "type": "detox",
+    "title": "Detox Week",
+    "description": "7 days clean",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "shield.fill",
+      "android": "health_and_safety",
+      "web": "health_and_safety"
+    }
+  },
+  {
+    "number": 18,
+    "id": "detox_10",
+    "category": "detox",
+    "type": "detox",
+    "title": "Control Rising",
+    "description": "10 days clean",
+    "duration": 10,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "hand.raised",
+      "android": "pan_tool",
+      "web": "pan_tool"
+    }
+  },
+  {
+    "number": 19,
+    "id": "detox_14",
+    "category": "detox",
+    "type": "detox",
+    "title": "Clarity",
+    "description": "14 days clean",
+    "duration": 14,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "eye.fill",
+      "android": "visibility",
+      "web": "visibility"
+    }
+  },
+  {
+    "number": 20,
+    "id": "detox_21",
+    "category": "detox",
+    "type": "detox",
+    "title": "Rewired",
+    "description": "21 days clean",
+    "duration": 21,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "brain",
+      "android": "psychology_alt",
+      "web": "psychology_alt"
+    }
+  },
+  {
+    "number": 21,
+    "id": "detox_30",
+    "category": "detox",
+    "type": "detox",
+    "title": "Clean Month",
+    "description": "30 days clean",
+    "duration": 30,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "sparkles",
+      "android": "auto_awesome",
+      "web": "auto_awesome"
+    }
+  },
+  {
+    "number": 22,
+    "id": "detox_45",
+    "category": "detox",
+    "type": "detox",
+    "title": "Inner Power",
+    "description": "45 days clean",
+    "duration": 45,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "bolt.fill",
+      "android": "flash_on",
+      "web": "flash_on"
+    }
+  },
+  {
+    "number": 23,
+    "id": "detox_60",
+    "category": "detox",
+    "type": "detox",
+    "title": "Self Control",
+    "description": "60 days clean",
+    "duration": 60,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "hand.raised.fill",
+      "android": "pan_tool",
+      "web": "pan_tool"
+    }
+  },
+  {
+    "number": 24,
+    "id": "detox_90",
+    "category": "detox",
+    "type": "detox",
+    "title": "Freedom Mind",
+    "description": "90 days clean",
+    "duration": 90,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "lock.shield.fill",
+      "android": "security",
+      "web": "security"
+    }
+  },
+  {
+    "number": 25,
+    "id": "detox_120",
+    "category": "detox",
+    "type": "detox",
+    "title": "Mastery",
+    "description": "120 days clean",
+    "duration": 120,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "star.fill",
+      "android": "grade",
+      "web": "grade"
+    }
+  },
+  {
+    "number": 26,
+    "id": "detox_180",
+    "category": "detox",
+    "type": "detox",
+    "title": "Freedom",
+    "description": "180 days clean",
+    "duration": 180,
+    "difficulty": "hard",
+    "xp": 100,
+    "icon": {
+      "ios": "flag.fill",
+      "android": "emoji_events",
+      "web": "emoji_events"
+    }
+  },
+  {
+    "number": 27,
+    "id": "mental_3",
+    "category": "mental",
+    "type": "phase",
+    "title": "Clear Mind",
+    "description": "3 days focused thinking",
+    "duration": 3,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "brain",
+      "android": "psychology",
+      "web": "psychology"
+    }
+  },
+  {
+    "number": 28,
+    "id": "mental_7",
+    "category": "mental",
+    "type": "phase",
+    "title": "Focused",
+    "description": "7 days distraction free",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "lightbulb",
+      "android": "emoji_objects",
+      "web": "emoji_objects"
+    }
+  },
+  {
+    "number": 29,
+    "id": "mental_14",
+    "category": "mental",
+    "type": "phase",
+    "title": "Deep Thinker",
+    "description": "14 days mental clarity",
+    "duration": 14,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "brain.head.profile",
+      "android": "psychology_alt",
+      "web": "psychology_alt"
+    }
+  },
+  {
+    "number": 30,
+    "id": "mental_30",
+    "category": "mental",
+    "type": "phase",
+    "title": "Sharp Mind",
+    "description": "30 days clarity",
+    "duration": 30,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "sparkles",
+      "android": "auto_awesome",
+      "web": "auto_awesome"
+    }
+  },
+  {
+    "number": 31,
+    "id": "physical_3",
+    "category": "physical",
+    "type": "phase",
+    "title": "Active Start",
+    "description": "3 days movement",
+    "duration": 3,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "figure.walk",
+      "android": "directions_walk",
+      "web": "directions_walk"
+    }
+  },
+  {
+    "number": 32,
+    "id": "physical_7",
+    "category": "physical",
+    "type": "phase",
+    "title": "Getting Strong",
+    "description": "7 days active",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "figure.run",
+      "android": "directions_run",
+      "web": "directions_run"
+    }
+  },
+  {
+    "number": 33,
+    "id": "physical_14",
+    "category": "physical",
+    "type": "phase",
+    "title": "Fitness Flow",
+    "description": "14 days active",
+    "duration": 14,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "heart.fill",
+      "android": "favorite",
+      "web": "favorite"
+    }
+  },
+  {
+    "number": 34,
+    "id": "physical_30",
+    "category": "physical",
+    "type": "phase",
+    "title": "Fit Mode",
+    "description": "30 days active",
+    "duration": 30,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "bolt.heart.fill",
+      "android": "favorite",
+      "web": "favorite"
+    }
+  },
+  {
+    "number": 35,
+    "id": "discipline_3",
+    "category": "discipline",
+    "type": "special",
+    "title": "Self Control",
+    "description": "3 days discipline",
+    "duration": 3,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "lock",
+      "android": "lock",
+      "web": "lock"
+    }
+  },
+  {
+    "number": 36,
+    "id": "discipline_7",
+    "category": "discipline",
+    "type": "special",
+    "title": "Disciplined",
+    "description": "7 days discipline",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "shield",
+      "android": "security",
+      "web": "security"
+    }
+  },
+  {
+    "number": 37,
+    "id": "discipline_14",
+    "category": "discipline",
+    "type": "special",
+    "title": "No Excuses",
+    "description": "14 days discipline",
+    "duration": 14,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "checkmark.seal",
+      "android": "verified",
+      "web": "verified"
+    }
+  },
+  {
+    "number": 38,
+    "id": "discipline_30",
+    "category": "discipline",
+    "type": "special",
+    "title": "Iron Discipline",
+    "description": "30 days discipline",
+    "duration": 30,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "crown.fill",
+      "android": "workspace_premium",
+      "web": "workspace_premium"
+    }
+  },
+  {
+    "number": 39,
+    "id": "consistency_3",
+    "category": "consistency",
+    "type": "consistency",
+    "title": "Getting There",
+    "description": "3 days consistency",
+    "duration": 3,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "chart.line.uptrend.xyaxis",
+      "android": "trending_up",
+      "web": "trending_up"
+    }
+  },
+  {
+    "number": 40,
+    "id": "consistency_7",
+    "category": "consistency",
+    "type": "consistency",
+    "title": "Stable",
+    "description": "7 days consistency",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "chart.bar.fill",
+      "android": "bar_chart",
+      "web": "bar_chart"
+    }
+  },
+  {
+    "number": 41,
+    "id": "consistency_14",
+    "category": "consistency",
+    "type": "consistency",
+    "title": "Consistent",
+    "description": "14 days consistency",
+    "duration": 14,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "chart.xyaxis.line",
+      "android": "timeline",
+      "web": "timeline"
+    }
+  },
+  {
+    "number": 42,
+    "id": "consistency_30",
+    "category": "consistency",
+    "type": "consistency",
+    "title": "Unstoppable",
+    "description": "30 days consistency",
+    "duration": 30,
+    "difficulty": "medium",
+    "xp": 50,
+    "icon": {
+      "ios": "chart.line.uptrend.xyaxis",
+      "android": "trending_up",
+      "web": "trending_up"
+    }
+  },
+  {
+    "number": 43,
+    "id": "urge_1",
+    "category": "urge",
+    "type": "special",
+    "title": "First Control",
+    "description": "Resist 1 urge",
+    "duration": 1,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "hand.thumbsup",
+      "android": "thumb_up",
+      "web": "thumb_up"
+    }
+  },
+  {
+    "number": 44,
+    "id": "urge_5",
+    "category": "urge",
+    "type": "special",
+    "title": "Strong Mind",
+    "description": "Resist 5 urges",
+    "duration": 5,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "hand.thumbsup.fill",
+      "android": "thumb_up",
+      "web": "thumb_up"
+    }
+  },
+  {
+    "number": 45,
+    "id": "night_3",
+    "category": "urge",
+    "type": "special",
+    "title": "Night Control",
+    "description": "3 nights clean",
+    "duration": 3,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "moon",
+      "android": "nightlight",
+      "web": "nightlight"
+    }
+  },
+  {
+    "number": 46,
+    "id": "night_7",
+    "category": "urge",
+    "type": "special",
+    "title": "Night Guardian",
+    "description": "7 nights clean",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "moon.stars.fill",
+      "android": "nightlight",
+      "web": "nightlight"
+    }
+  },
+  {
+    "number": 47,
+    "id": "morning_7",
+    "category": "consistency",
+    "type": "special",
+    "title": "Early Riser",
+    "description": "7 days early wake",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "sunrise.fill",
+      "android": "wb_twilight",
+      "web": "wb_twilight"
+    }
+  },
+  {
+    "number": 48,
+    "id": "perfect_day",
+    "category": "consistency",
+    "type": "special",
+    "title": "Perfect Day",
+    "description": "All habits done",
+    "duration": 1,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "star.fill",
+      "android": "grade",
+      "web": "grade"
+    }
+  },
+  {
+    "number": 49,
+    "id": "perfect_week",
+    "category": "consistency",
+    "type": "special",
+    "title": "Perfect Week",
+    "description": "7 perfect days",
+    "duration": 7,
+    "difficulty": "easy",
+    "xp": 25,
+    "icon": {
+      "ios": "calendar",
+      "android": "calendar_month",
+      "web": "calendar_month"
+    }
+  }
+]

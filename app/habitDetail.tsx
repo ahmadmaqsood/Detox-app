@@ -1,4 +1,5 @@
 import { HabitIconView } from '@/components/HabitIconView';
+import { HabitLoader } from '@/components/HabitLoader';
 import { PlatformSymbol } from '@/components/PlatformSymbol';
 import * as Haptics from 'expo-haptics';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -188,10 +189,7 @@ export default function HabitDetailScreen() {
   if (loading && !habit) {
     return (
       <View style={[styles.centered, { backgroundColor: t.background }]}>
-        <ActivityIndicator size="large" color={t.accent} />
-        <Body variant="body" color={t.textMuted} style={{ marginTop: spacing.md }}>
-          Loading...
-        </Body>
+        <HabitLoader size={124} />
       </View>
     );
   }

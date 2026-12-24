@@ -1,428 +1,429 @@
-import { Button } from "@/components/Button";
-import { Card } from "@/components/Card";
-import { PlatformSymbol } from "@/components/PlatformSymbol";
-import { Body, Caption, Heading } from "@/components/Typography";
-import { buildDietInsights } from "@/lib/dietInsights";
-import {
-  addDietMeal,
-  deleteDietMeal,
-  getBodyWeights,
-  getDietMealsForDate,
-  getDietMealsRange,
-  getDietRules,
-  getExerciseMinutesByDay,
-  setDietRules,
-} from "@/lib/firestoreDatabase";
-import type { DietMeal, MealQuality } from "@/lib/types";
-import { useAppTheme } from "@/theme";
-import { radius, spacing } from "@/theme/spacing";
-import * as Haptics from "expo-haptics";
-import { useFocusEffect, useNavigation } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { type DrawerNavigationProp } from "@react-navigation/drawer";
-import { useCallback, useMemo, useState } from "react";
+import * as Haptics from "expo-haptics";
+import { useFocusEffect, useNavigation, useRouter } from "expo-router";
+import { useCallback, useRef, useState } from "react";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+
+import { HabitLoader } from "@/components/HabitLoader";
+import { AddMealModal } from "@/components/health/diet/AddMealModal";
+import { DietDashboardView } from "@/components/health/diet/DietDashboardView";
+import { DietSetupView } from "@/components/health/diet/DietSetupView";
 import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  TextInput,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function addDays(iso: string, delta: number): string {
-  const d = new Date(iso + "T12:00:00");
-  d.setDate(d.getDate() + delta);
-  return d.toISOString().slice(0, 10);
-}
+  MealLoggedOverlay,
+  MealResultModal,
+  MealScanOverlay,
+} from "@/components/health/diet/MealFlowModals";
+import { HealthBottomNav } from "@/components/health/HealthBottomNav";
+import { HealthHeader } from "@/components/health/HealthPrimitives";
+import { todayISO } from "@/lib/dateUtils";
+import { parseMealWithAi } from "@/lib/health/aiMealParser";
+import { computeItemMacros, sumMealTotals, sumSlotItems } from "@/lib/health/calculations";
+import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
+import {
+  addWaterLog,
+  deleteMealRecord,
+  getCurrentDailyTargets,
+  getCustomFoods,
+  getDailySnapshotsRange,
+  getHealthProfile,
+  getLatestCoachReport,
+  getMealSlots,
+  getMealsForDate,
+  getWaterLogsForDate,
+  makeId,
+  saveHealthProfile,
+  saveMealRecord,
+} from "@/lib/health/healthStorage";
+import { HEALTH_COLORS } from "@/lib/health/healthTheme";
+import type {
+  DailyTargets,
+  FoodItem,
+  HealthProfile,
+  MealParseDraft,
+  MealRecord,
+  MealSlot,
+  WaterLog,
+} from "@/lib/health/types";
 
 export default function DietScreen() {
-  const t = useAppTheme();
-  const insets = useSafeAreaInsets();
   const navigation = useNavigation<DrawerNavigationProp<any>>();
+  const router = useRouter();
   const day = todayISO();
 
-  const [rules, setRulesState] = useState({
-    noLateEating: true,
-    lateHour: 21,
-    lightDinner: true,
-    noJunkWeekdays: false,
-  });
-  const [hourText, setHourText] = useState("19");
-  const [quality, setQuality] = useState<MealQuality>("healthy");
-  const [overeating, setOvereating] = useState(false);
-  const [meals, setMeals] = useState<DietMeal[]>([]);
-  const [insights, setInsights] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [profile, setProfile] = useState<HealthProfile | null>(null);
+  const [showSetup, setShowSetup] = useState(false);
+  const [targets, setTargets] = useState<DailyTargets | null>(null);
+  const [meals, setMeals] = useState<MealRecord[]>([]);
+  const [slots, setSlots] = useState<MealSlot[]>([]);
+  const [waterLogs, setWaterLogs] = useState<WaterLog[]>([]);
+  const [customFoods, setCustomFoods] = useState<FoodItem[]>([]);
+  const [coachTip, setCoachTip] = useState(
+    "Log planned meals in one tap to keep calories steady and avoid AI waits.",
+  );
+
+  // Flow modals
+  const [addOpen, setAddOpen] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanLabel, setScanLabel] = useState("Reading your meal...");
+  const [draft, setDraft] = useState<MealParseDraft | null>(null);
+  const [loggedInfo, setLoggedInfo] = useState<{
+    title: string;
+    kcal: number;
+    proteinG: number;
+    carbsG: number;
+    fatG: number;
+    totalEaten: number;
+  } | null>(null);
+
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
-    const r = await getDietRules();
-    setRulesState(r);
-    const m = await getDietMealsForDate(day);
-    setMeals(m);
-
-    const from = addDays(day, -13);
-    const mealRange = await getDietMealsRange(from, day);
-    const weights = await getBodyWeights(from, day);
-    const exFrom = addDays(day, -6);
-    const ex = await getExerciseMinutesByDay(exFrom, day);
-    const exSum = ex.reduce((s, x) => s + x.minutes, 0);
-    setInsights(buildDietInsights(r, weights, mealRange, exSum));
+    try {
+      const [prof, tgt, dayMeals, mealSlots, dayWater, cFoods, report, snaps] =
+        await Promise.all([
+          getHealthProfile(),
+          getCurrentDailyTargets(day),
+          getMealsForDate(day),
+          getMealSlots(),
+          getWaterLogsForDate(day),
+          getCustomFoods(),
+          getLatestCoachReport(),
+          getDailySnapshotsRange(3, day),
+        ]);
+      setProfile(prof);
+      setTargets(tgt);
+      setMeals(dayMeals);
+      setSlots(mealSlots);
+      setWaterLogs(dayWater);
+      setCustomFoods(cFoods);
+      if (!prof?.setupCompleted) {
+        setShowSetup(true);
+      }
+      if (report?.insights?.[0]) {
+        setCoachTip(report.insights[0].finding);
+      } else if (snaps[snaps.length - 1]?.proteinG > 0 && tgt) {
+        const pLeft = Math.max(0, tgt.proteinG - snaps[snaps.length - 1].proteinG);
+        setCoachTip(
+          pLeft === 0
+            ? "Protein target reached today — solid consistency."
+            : `${Math.round(pLeft)} g protein left today (target ${tgt.proteinG} g at 1.7 g/kg).`,
+        );
+      }
+    } finally {
+      setLoading(false);
+    }
   }, [day]);
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      void load();
     }, [load]),
   );
 
-  const persistRules = async (next: typeof rules) => {
-    setRulesState(next);
-    await setDietRules(next);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  const eatenKcal = meals
+    .filter((m) => m.status === "eaten")
+    .reduce((s, m) => s + m.kcal, 0);
+  const leftBeforeKcal = (targets?.kcal ?? 1870) - eatenKcal;
+
+  const handleSaveProfile = async (next: HealthProfile) => {
+    const newTargets = await saveHealthProfile(next);
+    setProfile(next);
+    setTargets(newTargets);
+    setShowSetup(false);
+    void rebuildHealthNotifications();
     await load();
   };
 
-  const logMeal = async () => {
-    const h = parseInt(hourText, 10);
-    if (Number.isNaN(h) || h < 0 || h > 23) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    await addDietMeal({
-      date: day,
-      quality,
-      overeating,
-      hour: h,
+  const handleLogPlannedSlot = async (slot: MealSlot) => {
+    const nowIso = new Date().toISOString();
+    const items = slot.items.map((it) => {
+      const m = computeItemMacros(
+        {
+          kcal: it.kcalPer100g,
+          protein: it.proteinPer100g,
+          carbs: it.carbsPer100g,
+          fat: it.fatPer100g,
+        },
+        it.grams,
+      );
+      return {
+        id: makeId("mi"),
+        foodId: it.foodId,
+        name: it.name,
+        grams: it.grams,
+        ...m,
+        kcalPer100g: it.kcalPer100g,
+        proteinPer100g: it.proteinPer100g,
+        carbsPer100g: it.carbsPer100g,
+        fatPer100g: it.fatPer100g,
+        isEstimate: false,
+      };
     });
-    setOvereating(false);
+    const tot = sumMealTotals(items.length > 0 ? items : []);
+    const fallbackSum = sumSlotItems(slot.items);
+    const meal: MealRecord = {
+      id: makeId("meal"),
+      slotId: slot.id,
+      slotName: slot.name,
+      title: slot.items.map((i) => i.name).slice(0, 2).join(" & ") || slot.name,
+      eatenAt: nowIso,
+      localDate: day,
+      source: "plan",
+      status: "eaten",
+      kcal: tot.kcal || fallbackSum.kcal,
+      proteinG: tot.proteinG || fallbackSum.proteinG,
+      carbsG: tot.carbsG || fallbackSum.carbsG,
+      fatG: tot.fatG || fallbackSum.fatG,
+      items,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await saveMealRecord(meal);
+    void rebuildHealthNotifications();
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    setLoggedInfo({
+      title: meal.title,
+      kcal: meal.kcal,
+      proteinG: meal.proteinG,
+      carbsG: meal.carbsG,
+      fatG: meal.fatG,
+      totalEaten: eatenKcal + meal.kcal,
+    });
     await load();
   };
 
-  const removeMeal = async (id: number) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await deleteDietMeal(id);
+  const handleReadWithAi = async (text: string, source: "text" | "photo") => {
+    setAddOpen(false);
+    setScanLabel("Reading your meal with Qwen AI...");
+    setScanning(true);
+    const ctrl = new AbortController();
+    scanAbortRef.current = ctrl;
+
+    try {
+      const parsed = await parseMealWithAi({
+        text,
+        source,
+        signal: ctrl.signal,
+      });
+      setScanning(false);
+      if (!parsed.isFood || parsed.items.length === 0) {
+        Alert.alert("Could not recognize food", parsed.question ?? "Try searching the food database directly.");
+        setAddOpen(true);
+        return;
+      }
+      setDraft(parsed);
+    } catch (err: any) {
+      setScanning(false);
+      if (err?.message === "ABORTED" || ctrl.signal.aborted) return;
+      const msg =
+        err?.message === "DAILY_PARSE_LIMIT_REACHED"
+          ? "You hit today's free AI meal parse limit. Use offline search or planned meals."
+          : "AI reader is unavailable right now (offline or rate limit). You can still log via search.";
+      Alert.alert("Fallback to manual search", msg);
+      setAddOpen(true);
+    }
+  };
+
+  const handlePickFood = (food: FoodItem) => {
+    setAddOpen(false);
+    const defaultGrams = food.unitGrams ?? 100;
+    setDraft({
+      isFood: true,
+      dishName: food.nameEn.split(",")[0],
+      question: null,
+      source: "manual",
+      modelUsed: "local_db",
+      items: [
+        {
+          id: makeId("draft"),
+          nameEn: food.nameEn.split(",")[0],
+          nameLocal: food.nameLocal,
+          state: food.state,
+          grams: defaultGrams,
+          gramsSource: "user",
+          confidence: 1,
+          foodId: food.id,
+          isEstimate: false,
+          kcalPer100g: food.kcal,
+          proteinPer100g: food.protein,
+          carbsPer100g: food.carbs,
+          fatPer100g: food.fat,
+        },
+      ],
+    });
+  };
+
+  const handleConfirmDraft = async (
+    payload: Omit<MealRecord, "id" | "createdAt" | "updatedAt">,
+  ) => {
+    const nowIso = new Date().toISOString();
+    const record: MealRecord = {
+      ...payload,
+      id: makeId("meal"),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setDraft(null);
+    await saveMealRecord(record);
+    void rebuildHealthNotifications();
+    setLoggedInfo({
+      title: record.title,
+      kcal: record.kcal,
+      proteinG: record.proteinG,
+      carbsG: record.carbsG,
+      fatG: record.fatG,
+      totalEaten: eatenKcal + record.kcal,
+    });
     await load();
   };
 
-  const junkToday = useMemo(
-    () => meals.filter((m) => m.quality === "junk").length,
-    [meals],
-  );
+  const handleQuickWater = async (ml: number) => {
+    await addWaterLog(ml, day);
+    void rebuildHealthNotifications();
+    await load();
+  };
+
+  const handleDeleteMeal = async (id: string) => {
+    await deleteMealRecord(id);
+    void rebuildHealthNotifications();
+    await load();
+  };
+
+  if (loading || !targets) {
+    return (
+      <View style={styles.loaderRoot}>
+        <HabitLoader size={120} />
+      </View>
+    );
+  }
 
   return (
-    <View style={{ flex: 1, backgroundColor: t.background }}>
-      <View style={[styles.header, { paddingTop: insets.top + spacing.md }]}>
-        <Pressable
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            navigation.openDrawer();
-          }}
-          hitSlop={12}
-        >
-          <PlatformSymbol
-            ios="line.3.horizontal"
-            material="menu"
-            tintColor={t.textPrimary}
-            size={22}
-          />
-        </Pressable>
-        <Heading variant="title3">Diet</Heading>
-        <View style={{ width: 22 }} />
-      </View>
-
-      <ScrollView
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Caption variant="caption1" color={t.textMuted} style={styles.tag}>
-          DISCIPLINE EATING · NO CALORIE COUNTING
-        </Caption>
-
-        <Heading variant="title3">Rules</Heading>
-        <Card style={{ gap: spacing.md }}>
-          <RuleRow
-            label="No late eating"
-            sub={`Flag meals at or after ${rules.lateHour}:00`}
-            value={rules.noLateEating}
-            onValueChange={(v) => persistRules({ ...rules, noLateEating: v })}
-            t={t}
-          />
-          <View style={styles.hourStep}>
-            <Caption variant="caption2" color={t.textMuted}>
-              Late cutoff (meals at or after this hour count as late)
-            </Caption>
-            <View style={styles.hourRow}>
-              <Pressable
-                onPress={() =>
-                  persistRules({
-                    ...rules,
-                    lateHour: Math.max(0, rules.lateHour - 1),
-                  })
-                }
-                style={[styles.hourBtn, { borderColor: t.border }]}
-              >
-                <Body variant="title3">−</Body>
-              </Pressable>
-              <Heading variant="title2">{rules.lateHour}:00</Heading>
-              <Pressable
-                onPress={() =>
-                  persistRules({
-                    ...rules,
-                    lateHour: Math.min(23, rules.lateHour + 1),
-                  })
-                }
-                style={[styles.hourBtn, { borderColor: t.border }]}
-              >
-                <Body variant="title3">+</Body>
-              </Pressable>
-            </View>
-          </View>
-          <RuleRow
-            label="Light dinner"
-            sub="Mindful portions in the evening"
-            value={rules.lightDinner}
-            onValueChange={(v) => persistRules({ ...rules, lightDinner: v })}
-            t={t}
-          />
-          <RuleRow
-            label="No junk on weekdays"
-            sub="Mon–Fri · healthy choices"
-            value={rules.noJunkWeekdays}
-            onValueChange={(v) =>
-              persistRules({ ...rules, noJunkWeekdays: v })
-            }
-            t={t}
-          />
-        </Card>
-
-        <Heading variant="title3" style={{ marginTop: spacing.lg }}>
-          Log a meal
-        </Heading>
-        <Card style={{ gap: spacing.md }}>
-          <View style={styles.qualityRow}>
+    <View style={styles.root}>
+      <HealthHeader
+        title={showSetup ? "Diet Setup" : "Diet"}
+        subtitle={showSetup ? "Personal targets" : day}
+        leftIcon="menu"
+        onLeftPress={() => navigation.openDrawer()}
+        rightNode={
+          !showSetup ? (
             <Pressable
-              onPress={() => {
-                Haptics.selectionAsync();
-                setQuality("healthy");
-              }}
-              style={[
-                styles.qualityChip,
-                {
-                  borderColor: quality === "healthy" ? "#34D399" : t.border,
-                  backgroundColor:
-                    quality === "healthy" ? "#34D39922" : "transparent",
-                },
-              ]}
+              onPress={() => router.push("/healthReminders" as any)}
+              style={styles.bellCircle}
+              accessibilityLabel="Reminders"
             >
-              <Body
-                variant="bodyMedium"
-                color={quality === "healthy" ? "#34D399" : t.textSecondary}
-              >
-                Healthy
-              </Body>
+              <Ionicons name="notifications-outline" size={20} color={HEALTH_COLORS.ink} />
             </Pressable>
-            <Pressable
-              onPress={() => {
-                Haptics.selectionAsync();
-                setQuality("junk");
-              }}
-              style={[
-                styles.qualityChip,
-                {
-                  borderColor: quality === "junk" ? "#F87171" : t.border,
-                  backgroundColor:
-                    quality === "junk" ? "#F8717122" : "transparent",
-                },
-              ]}
-            >
-              <Body
-                variant="bodyMedium"
-                color={quality === "junk" ? "#F87171" : t.textSecondary}
-              >
-                Junk
-              </Body>
+          ) : profile?.setupCompleted ? (
+            <Pressable onPress={() => setShowSetup(false)}>
+              <Text style={styles.cancelText}>Done</Text>
             </Pressable>
-          </View>
-          <RuleRow
-            label="Overeating"
-            sub="Felt overly full"
-            value={overeating}
-            onValueChange={setOvereating}
-            t={t}
+          ) : undefined
+        }
+      />
+
+      {showSetup ? (
+        <DietSetupView initial={profile} onSave={handleSaveProfile} />
+      ) : (
+        <>
+          <DietDashboardView
+            targets={targets}
+            meals={meals}
+            mealSlots={slots}
+            waterLogs={waterLogs}
+            waterGoalMl={profile?.waterGoalMl ?? 2500}
+            coachTip={coachTip}
+            onLogSlot={handleLogPlannedSlot}
+            onOpenAddMeal={() => setAddOpen(true)}
+            onOpenPlan={() => router.push("/dietPlan" as any)}
+            onOpenWater={() => router.push("/dietWater" as any)}
+            onQuickWater={handleQuickWater}
+            onOpenTrends={() => router.push("/healthTrends?metric=calories&source=diet" as any)}
+            onOpenCoachReport={() => router.push("/healthCoachReport?source=diet" as any)}
+            onOpenReminders={() => router.push("/healthReminders" as any)}
+            onDeleteMeal={handleDeleteMeal}
+            onOpenSetup={() => setShowSetup(true)}
           />
-          <View>
-            <Caption variant="caption2" color={t.textMuted}>
-              Approx. hour eaten (0–23)
-            </Caption>
-            <TextInput
-              value={hourText}
-              onChangeText={setHourText}
-              keyboardType="number-pad"
-              placeholder="19"
-              placeholderTextColor={t.textMuted}
-              style={[
-                styles.smallInput,
-                { color: t.textPrimary, borderColor: t.border },
-              ]}
-            />
-          </View>
-          <Button title="Add meal" onPress={logMeal} />
-          <Caption variant="caption2" color={t.textMuted}>
-            Junk meals today: {junkToday}
-          </Caption>
-        </Card>
+          <HealthBottomNav
+            module="diet"
+            active="today"
+            onFabPress={() => setAddOpen(true)}
+          />
+        </>
+      )}
 
-        <Heading variant="title3" style={{ marginTop: spacing.lg }}>
-          Today
-        </Heading>
-        <Card style={{ gap: spacing.sm }}>
-          {meals.length === 0 ? (
-            <Body variant="callout" color={t.textSecondary}>
-              No meals logged yet.
-            </Body>
-          ) : (
-            meals.map((m) => (
-              <View
-                key={m.id}
-                style={[styles.mealRow, { borderColor: t.border }]}
-              >
-                <View>
-                  <Body variant="bodyMedium">
-                    {m.quality === "healthy" ? "Healthy" : "Junk"} · {m.hour}:00
-                  </Body>
-                  <Caption variant="caption2" color={t.textMuted}>
-                    {m.overeating ? "Overeating" : "Normal fullness"}
-                  </Caption>
-                </View>
-                <Pressable onPress={() => removeMeal(m.id)} hitSlop={8}>
-                  <Caption variant="caption2" color={t.textMuted}>
-                    Remove
-                  </Caption>
-                </Pressable>
-              </View>
-            ))
-          )}
-        </Card>
+      <AddMealModal
+        visible={addOpen}
+        slots={slots}
+        customFoods={customFoods}
+        onClose={() => setAddOpen(false)}
+        onReadWithAi={handleReadWithAi}
+        onPickFood={handlePickFood}
+        onQuickSlot={(slot) => {
+          setAddOpen(false);
+          void handleLogPlannedSlot(slot);
+        }}
+      />
 
-        <Heading variant="title3" style={{ marginTop: spacing.lg }}>
-          Insights
-        </Heading>
-        <Card style={{ gap: spacing.sm }}>
-          {insights.map((line, i) => (
-            <View key={i} style={styles.insightRow}>
-              <PlatformSymbol
-                ios="sparkles"
-                material="star-four-points"
-                size={16}
-                tintColor={t.accent}
-              />
-              <Body variant="callout" color={t.textSecondary} style={{ flex: 1 }}>
-                {line}
-              </Body>
-            </View>
-          ))}
-        </Card>
+      <MealScanOverlay
+        visible={scanning}
+        label={scanLabel}
+        onCancel={() => {
+          scanAbortRef.current?.abort();
+          setScanning(false);
+        }}
+      />
 
-        <View style={{ height: spacing["3xl"] }} />
-      </ScrollView>
-    </View>
-  );
-}
+      <MealResultModal
+        visible={!!draft}
+        draft={draft}
+        leftBeforeKcal={leftBeforeKcal}
+        targetKcal={targets.kcal}
+        slots={slots}
+        onClose={() => setDraft(null)}
+        onConfirmLog={handleConfirmDraft}
+      />
 
-function RuleRow({
-  label,
-  sub,
-  value,
-  onValueChange,
-  t,
-}: {
-  label: string;
-  sub: string;
-  value: boolean;
-  onValueChange: (v: boolean) => void;
-  t: ReturnType<typeof useAppTheme>;
-}) {
-  return (
-    <View style={styles.ruleRow}>
-      <View style={{ flex: 1 }}>
-        <Body variant="bodyMedium">{label}</Body>
-        <Caption variant="caption2" color={t.textMuted}>
-          {sub}
-        </Caption>
-      </View>
-      <Switch
-        value={value}
-        onValueChange={onValueChange}
-        trackColor={{ false: t.border, true: t.accent + "88" }}
-        thumbColor={value ? t.accent : "#f4f3f4"}
+      <MealLoggedOverlay
+        visible={!!loggedInfo}
+        kcal={loggedInfo?.kcal ?? 0}
+        proteinG={loggedInfo?.proteinG ?? 0}
+        carbsG={loggedInfo?.carbsG ?? 0}
+        fatG={loggedInfo?.fatG ?? 0}
+        targetKcal={targets.kcal}
+        totalEaten={loggedInfo?.totalEaten ?? eatenKcal}
+        title={loggedInfo?.title ?? "Meal"}
+        onDone={() => setLoggedInfo(null)}
       />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: spacing.xl,
-    paddingBottom: spacing.md,
-  },
-  content: {
-    padding: spacing.xl,
-    paddingBottom: spacing["5xl"],
-    gap: spacing.md,
-  },
-  tag: { letterSpacing: 0.6, marginBottom: -spacing.xs },
-  qualityRow: { flexDirection: "row", gap: spacing.md },
-  qualityChip: {
+  root: {
     flex: 1,
-    paddingVertical: spacing.md,
-    borderRadius: radius.lg,
-    borderWidth: 1.5,
-    alignItems: "center",
+    backgroundColor: HEALTH_COLORS.bg,
   },
-  smallInput: {
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    marginTop: spacing.xxs,
-    maxWidth: 120,
-  },
-  mealRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: spacing.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  insightRow: {
-    flexDirection: "row",
-    gap: spacing.sm,
-    alignItems: "flex-start",
-  },
-  ruleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-  },
-  hourStep: { gap: spacing.sm },
-  hourRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.lg,
-    marginTop: spacing.xs,
-  },
-  hourBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.md,
-    borderWidth: 1,
+  loaderRoot: {
+    flex: 1,
+    backgroundColor: HEALTH_COLORS.bg,
     alignItems: "center",
     justifyContent: "center",
+  },
+  bellCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: HEALTH_COLORS.card,
+    borderWidth: 1,
+    borderColor: HEALTH_COLORS.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelText: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: HEALTH_COLORS.primary,
   },
 });

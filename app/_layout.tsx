@@ -19,6 +19,7 @@ import {
   recordLastActiveNow,
   syncOnboardingFromLocalToFirestore,
 } from "@/lib/firestoreDatabase";
+import { registerHealthNotificationListener } from "@/lib/health/healthNotificationActions";
 import {
   ensureNotificationHandler,
   rescheduleSmartNotifications,
@@ -78,10 +79,6 @@ function RootLayoutNavInner() {
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
 
   useEffect(() => {
-    void initDB().catch((e) => console.warn("App boot DB init", e));
-  }, []);
-
-  useEffect(() => {
     if (!authReady || !user) return;
     let cancelled = false;
     void (async () => {
@@ -96,8 +93,13 @@ function RootLayoutNavInner() {
         }
         await syncOnboardingFromLocalToFirestore();
         await initDB();
-      } catch (e) {
-        if (!cancelled) console.warn("Post-login init", e);
+      } catch (e: any) {
+        const msg = String(e?.message ?? e ?? "");
+        const isOffline =
+          msg.includes("client is offline") ||
+          msg.includes("network-request-failed") ||
+          e?.code === "unavailable";
+        if (!cancelled && !isOffline) console.warn("Post-login init", e);
       }
     })();
     return () => {
@@ -124,7 +126,15 @@ function RootLayoutNavInner() {
     if (!authReady) return;
     let cancelled = false;
     void (async () => {
-      const onboardingDone = await isOnboardingComplete();
+      let onboardingDone = false;
+      try {
+        onboardingDone = await isOnboardingComplete();
+      } catch {
+        const { getLocalOnboardingComplete } = await import(
+          "@/lib/onboardingLocal"
+        );
+        onboardingDone = await getLocalOnboardingComplete().catch(() => false);
+      }
       if (cancelled) return;
 
       const next = resolveAuthNavigation({
@@ -144,9 +154,11 @@ function RootLayoutNavInner() {
 
   useEffect(() => {
     ensureNotificationHandler();
-    if (!authReady || !user) return;
+    const detach = registerHealthNotificationListener(router);
+    if (!authReady || !user) return detach;
     void rescheduleSmartNotifications();
-  }, [authReady, user]);
+    return detach;
+  }, [authReady, user, router]);
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (next: AppStateStatus) => {
@@ -207,6 +219,171 @@ function RootLayoutNavInner() {
                     title: "Habit Detail",
                     animation: "ios_from_right",
                     animationDuration: 300,
+                  }}
+                />
+                <Stack.Screen
+                  name="challengeDetail"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 300,
+                  }}
+                />
+                <Stack.Screen
+                  name="achievementUnlocked"
+                  options={{
+                    headerShown: false,
+                    presentation: "modal",
+                    animation: "fade_from_bottom",
+                    animationDuration: 280,
+                  }}
+                />
+                <Stack.Screen
+                  name="achievementCategory"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 300,
+                  }}
+                />
+                <Stack.Screen
+                  name="urgeMode"
+                  options={{
+                    headerShown: false,
+                    presentation: "fullScreenModal",
+                    animation: "fade_from_bottom",
+                    animationDuration: 280,
+                    gestureEnabled: false,
+                  }}
+                />
+                <Stack.Screen
+                  name="urgeHistory"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 280,
+                  }}
+                />
+                <Stack.Screen
+                  name="urgeShare"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 280,
+                  }}
+                />
+                <Stack.Screen
+                  name="urgeSharedPreview"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 280,
+                  }}
+                />
+                <Stack.Screen
+                  name="dietWater"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="dietPlan"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="mealAlarm"
+                  options={{
+                    headerShown: false,
+                    presentation: "fullScreenModal",
+                    animation: "fade_from_bottom",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="dietNudgesPreview"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="fitSteps"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="fitWorkout"
+                  options={{
+                    headerShown: false,
+                    presentation: "fullScreenModal",
+                    animation: "fade_from_bottom",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="fitSleep"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="fitWeight"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="fitWeighIn"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="healthTrends"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="healthDayDetail"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="healthCoachReport"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="healthReminders"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
                   }}
                 />
                 <Stack.Screen

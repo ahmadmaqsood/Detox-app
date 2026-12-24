@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -15,7 +16,7 @@ import Animated, { FadeIn, FadeInUp } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { type DrawerNavigationProp } from "@react-navigation/drawer";
-import { useNavigation } from "expo-router";
+import { useLocalSearchParams, useNavigation } from "expo-router";
 
 import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { Body, Caption, Heading } from "@/components/Typography";
@@ -24,14 +25,21 @@ import { MessageBubble } from "@/components/coach/MessageBubble";
 import { QuickActionGrid } from "@/components/coach/QuickActionGrid";
 import { SendButton } from "@/components/coach/SendButton";
 import { TypingIndicator } from "@/components/coach/TypingIndicator";
-import { coachStyles as styles } from "@/components/coach/styles";
-import { generateResponse, getAutoMessage } from "@/lib/aiEngine";
+import {
+  coachStyles as styles,
+  useCoachPalette,
+} from "@/components/coach/styles";
+import { generateHybridResponse, getAutoMessage } from "@/lib/aiEngine";
 import {
   exportAllCoachChatsToPdf,
   exportAndPurgeExpiredCoachChats,
 } from "@/lib/coachPdfService";
 import { COACH_QUICK_ACTIONS } from "@/lib/coachQuickActions";
 import { getUserContext, type UserContext } from "@/lib/contextBuilder";
+import {
+  buildHealthReportReference,
+  type HealthReportReferenceBundle,
+} from "@/lib/health/healthReportContext";
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
 import {
   getCoachChatsOlderThan,
@@ -79,10 +87,22 @@ const WELCOME: ChatMessage = {
 
 export default function CoachScreen() {
   const t = useAppTheme();
+  const p = useCoachPalette();
   const insets = useSafeAreaInsets();
   const drawerNav = useNavigation<DrawerNavigationProp<any>>();
+  const routeParams = useLocalSearchParams<{
+    focus?: string;
+    prompt?: string;
+    reportTs?: string;
+  }>();
   const flatListRef = useRef<FlatList>(null);
   const inputRef = useRef<TextInput>(null);
+
+  // Scoped Weekly Health Report Q&A state (activated from CoachReport -> "Ask a question")
+  const [healthReportMode, setHealthReportMode] = useState(false);
+  const [reportBundle, setReportBundle] =
+    useState<HealthReportReferenceBundle | null>(null);
+  const lastReportTsRef = useRef<string | null>(null);
 
   // Daily Date State
   const [selectedDate, setSelectedDate] = useState<string>(todayISO());
@@ -98,7 +118,63 @@ export default function CoachScreen() {
   const [ctx, setCtx] = useState<UserContext | null>(null);
   const [expiredChats, setExpiredChats] = useState<DailyCoachChatDoc[]>([]);
   const [isArchiving, setIsArchiving] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
   const autoTriggeredRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const selectedDateRef = useRef<string>(selectedDate);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvent = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const subShow = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const subHide = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      subShow.remove();
+      subHide.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    selectedDateRef.current = selectedDate;
+    // Cancel any in-flight AI request if user switches dates
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      setPendingUserMsg(null);
+      setIsTyping(false);
+    }
+  }, [selectedDate]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  // Activate scoped Weekly Health Report Q&A when launched from CoachReport ("Ask a question")
+  useEffect(() => {
+    if (routeParams.focus !== "health_report") return;
+    const token = routeParams.reportTs ?? "active";
+    if (lastReportTsRef.current === token) return;
+    lastReportTsRef.current = token;
+
+    let cancelled = false;
+    setSelectedDate(todayISO());
+    setHealthReportMode(true);
+    void buildHealthReportReference().then((bundle) => {
+      if (cancelled) return;
+      setReportBundle(bundle);
+      const q =
+        typeof routeParams.prompt === "string" && routeParams.prompt.trim().length > 0
+          ? routeParams.prompt.trim()
+          : bundle.topQuestion;
+      setInput(q);
+      setTimeout(() => inputRef.current?.focus(), 220);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [routeParams.focus, routeParams.prompt, routeParams.reportTs]);
 
   const scrollToEnd = useCallback(() => {
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 120);
@@ -142,32 +218,36 @@ export default function CoachScreen() {
   // Load context on mount + check for auto-messages on today's chat
   useEffect(() => {
     (async () => {
-      const context = await getUserContext();
-      setCtx(context);
+      try {
+        const context = await getUserContext();
+        setCtx(context);
 
-      if (autoTriggeredRef.current) return;
-      autoTriggeredRef.current = true;
+        if (autoTriggeredRef.current) return;
+        autoTriggeredRef.current = true;
 
-      const auto = getAutoMessage(context);
-      if (auto) {
-        setTimeout(async () => {
-          const autoExchange: CoachExchange = {
-            id: makeId("auto"),
-            userMessage: "",
-            userTimestamp: Date.now(),
-            assistantReply: auto,
-            assistantTimestamp: Date.now(),
-          };
-          setExchanges((prev) => {
-            if (prev.length === 0) {
-              saveCoachExchange(autoExchange, todayISO()).catch(() => {});
-              return [autoExchange];
-            }
-            return prev;
-          });
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-          scrollToEnd();
-        }, 800);
+        const auto = getAutoMessage(context);
+        if (auto) {
+          setTimeout(async () => {
+            const autoExchange: CoachExchange = {
+              id: makeId("auto"),
+              userMessage: "",
+              userTimestamp: Date.now(),
+              assistantReply: auto,
+              assistantTimestamp: Date.now(),
+            };
+            setExchanges((prev) => {
+              if (prev.length === 0) {
+                saveCoachExchange(autoExchange, todayISO()).catch(() => {});
+                return [autoExchange];
+              }
+              return prev;
+            });
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            scrollToEnd();
+          }, 800);
+        }
+      } catch {
+        // offline fallback handled gracefully inside getUserContext
       }
     })();
   }, [scrollToEnd]);
@@ -193,6 +273,8 @@ export default function CoachScreen() {
       const userText = text.trim();
       const userTimestamp = Date.now();
       const exchangeId = makeId("ex");
+      const targetDate = selectedDate;
+      const currentHistory = exchanges;
 
       const pendingMsg: ChatMessage = {
         id: `${exchangeId}-user`,
@@ -206,13 +288,33 @@ export default function CoachScreen() {
       setIsTyping(true);
       scrollToEnd();
 
-      // Fetch fresh context for every response
-      const freshCtx = await getUserContext();
-      setCtx(freshCtx);
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
 
-      const delay = 450 + Math.random() * 300;
-      setTimeout(async () => {
-        const reply = generateResponse(userText, freshCtx);
+      try {
+        // Fetch fresh context (today's habits, 14-day history, streaks, urges, risk) on every turn
+        const freshCtx = await getUserContext();
+        if (controller.signal.aborted) return;
+        setCtx(freshCtx);
+
+        let healthReportContext: string | undefined;
+        if (healthReportMode) {
+          const freshBundle = await buildHealthReportReference();
+          if (controller.signal.aborted) return;
+          setReportBundle(freshBundle);
+          healthReportContext = freshBundle.promptBlock;
+        }
+
+        const { reply } = await generateHybridResponse({
+          message: userText,
+          context: freshCtx,
+          history: currentHistory,
+          focusScope: healthReportMode ? "health_report" : "general",
+          healthReportContext,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
         const assistantTimestamp = Date.now();
 
         // Single object containing both user message and AI reply
@@ -225,19 +327,29 @@ export default function CoachScreen() {
         };
 
         try {
-          await saveCoachExchange(newExchange, selectedDate);
+          await saveCoachExchange(newExchange, targetDate);
         } catch (err) {
           console.warn("Failed saving coach exchange:", err);
         }
 
-        setExchanges((prev) => [...prev, newExchange]);
+        if (selectedDateRef.current === targetDate) {
+          setExchanges((prev) => [...prev, newExchange]);
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          scrollToEnd();
+        }
+      } catch (err: any) {
+        if (!controller.signal.aborted && err?.message !== "REQUEST_ABORTED") {
+          console.warn("Coach response failed:", err);
+        }
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
         setPendingUserMsg(null);
         setIsTyping(false);
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        scrollToEnd();
-      }, delay);
+      }
     },
-    [isTyping, selectedDate, scrollToEnd],
+    [isTyping, selectedDate, exchanges, scrollToEnd, healthReportMode],
   );
 
   const handleSend = useCallback(() => {
@@ -345,7 +457,16 @@ export default function CoachScreen() {
   const displayMessages: ChatMessage[] = [];
   if (exchanges.length === 0 && !pendingUserMsg) {
     if (isToday) {
-      displayMessages.push(WELCOME);
+      displayMessages.push(
+        healthReportMode
+          ? {
+              id: "welcome-health-report",
+              sender: "ai",
+              text: "I have your 14-day Diet, Sleep, Water, Steps & Weight report open.\nTap Send on the prefilled question below or ask anything about your report.",
+              timestamp: Date.now(),
+            }
+          : WELCOME,
+      );
     }
   } else {
     for (const ex of exchanges) {
@@ -371,17 +492,21 @@ export default function CoachScreen() {
     displayMessages.push(pendingUserMsg);
   }
 
-  const showQuickActions = exchanges.length === 0 && !quickActionsUsed && isToday;
+  const showQuickActions =
+    !healthReportMode && exchanges.length === 0 && !quickActionsUsed && isToday;
+
+  const tabBarClearance =
+    Math.max(insets.bottom, Platform.OS === "ios" ? 12 : 10) + 88;
 
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: t.background }}
+      style={{ flex: 1, backgroundColor: p.screenBg }}
       behavior={Platform.OS === "ios" ? "padding" : "height"}
-      keyboardVerticalOffset={Platform.OS === "ios" ? 90 : 0}
+      keyboardVerticalOffset={0}
     >
       {/* ─── Header bar ───────────────────────────── */}
       <View
-        style={[styles.screenHeader, { paddingTop: insets.top + spacing.md }]}
+        style={[styles.screenHeader, { paddingTop: insets.top + spacing.sm }]}
       >
         <Pressable
           onPress={() => {
@@ -389,87 +514,106 @@ export default function CoachScreen() {
             drawerNav.openDrawer();
           }}
           hitSlop={12}
-          style={styles.headerIconBtn}
+          style={[styles.headerIconBtn, { backgroundColor: p.surface }]}
         >
           <PlatformSymbol
             ios="line.3.horizontal"
             material="menu"
-            tintColor={t.textPrimary}
-            size={22}
+            tintColor={p.textPrimary}
+            size={20}
           />
         </Pressable>
 
-        <Heading variant="title3">AI Coach</Heading>
+        <View style={styles.headerTitleBlock}>
+          <Heading variant="title3" style={{ color: p.textPrimary }}>
+            AI Coach
+          </Heading>
+          <View style={styles.headerOnlineRow}>
+            <View
+              style={[styles.onlineDot, { backgroundColor: p.onlineDot }]}
+            />
+            <Caption
+              variant="caption2"
+              color={p.onlineText}
+              style={{ fontWeight: "700" }}
+            >
+              Online
+            </Caption>
+          </View>
+        </View>
 
         <Pressable
           onPress={handleExportMenu}
           hitSlop={12}
           disabled={isArchiving}
-          style={[styles.headerIconBtn, { backgroundColor: t.card }]}
+          style={[styles.headerIconBtn, { backgroundColor: p.surface }]}
         >
           {isArchiving ? (
-            <ActivityIndicator size="small" color={t.accent} />
+            <ActivityIndicator size="small" color={p.brand} />
           ) : (
             <PlatformSymbol
-              ios="doc.text.fill"
-              material="picture-as-pdf"
-              tintColor={t.accent}
+              ios="arrow.down.to.line"
+              material="download"
+              tintColor={p.brand}
               size={20}
             />
           )}
         </Pressable>
       </View>
 
-      {/* ─── Date Navigation Bar (Daily Chat Box) ─── */}
-      <View
-        style={[
-          styles.dateNavContainer,
-          { borderBottomColor: t.border, backgroundColor: t.card },
-        ]}
-      >
+      {/* ─── Date Navigation Bar (Floating Pill) ─── */}
+      <View style={styles.dateNavContainer}>
         <Pressable
           onPress={() => changeDate(-1)}
           hitSlop={8}
-          style={[styles.dateNavArrow, { backgroundColor: t.background }]}
+          style={[styles.dateNavArrow, { backgroundColor: p.surface }]}
         >
           <PlatformSymbol
             ios="chevron.left"
             material="chevron-left"
-            tintColor={t.textPrimary}
+            tintColor={p.textPrimary}
             size={18}
           />
         </Pressable>
 
-        <View style={styles.dateNavCenter}>
-          <PlatformSymbol
-            ios="calendar"
-            material="event"
-            tintColor={t.accent}
-            size={15}
-          />
-          <Body
-            variant="subhead"
-            style={{ fontWeight: "700" }}
-            color={t.textPrimary}
-          >
-            {formatDateNav(selectedDate)}
-          </Body>
+        <View style={[styles.dateNavPill, { backgroundColor: p.datePillBg }]}>
+          <View style={styles.dateNavCenter}>
+            <PlatformSymbol
+              ios="calendar"
+              material="event"
+              tintColor={p.textPrimary}
+              size={15}
+            />
+            <Body
+              variant="subhead"
+              style={{ fontWeight: "700" }}
+              color={p.textPrimary}
+            >
+              {formatDateNav(selectedDate)}
+            </Body>
+          </View>
           {isToday ? (
-            <View style={[styles.dateBadge, { backgroundColor: t.accent + "18" }]}>
-              <View style={[styles.onlineDot, { backgroundColor: t.accent }]} />
+            <View
+              style={[styles.dateBadge, { backgroundColor: p.todayBadgeBg }]}
+            >
+              <View
+                style={[styles.onlineDot, { backgroundColor: p.onlineDot }]}
+              />
               <Caption
                 variant="caption2"
-                color={t.accent}
+                color={p.todayBadgeText}
                 style={{ fontWeight: "700" }}
               >
-                Today's Box
+                Today's box
               </Caption>
             </View>
           ) : (
-            <View style={[styles.dateBadge, { backgroundColor: t.cardElevated }]}>
+            <View
+              style={[styles.dateBadge, { backgroundColor: p.surface }]}
+            >
               <Caption
                 variant="caption2"
-                color={t.textMuted}
+                color={p.textMuted}
                 style={{ fontWeight: "600" }}
               >
                 Past Archive
@@ -484,13 +628,13 @@ export default function CoachScreen() {
           hitSlop={8}
           style={[
             styles.dateNavArrow,
-            { backgroundColor: t.background, opacity: isToday ? 0.3 : 1 },
+            { backgroundColor: p.surface, opacity: isToday ? 0.4 : 1 },
           ]}
         >
           <PlatformSymbol
             ios="chevron.right"
             material="chevron-right"
-            tintColor={t.textPrimary}
+            tintColor={p.textPrimary}
             size={18}
           />
         </Pressable>
@@ -501,21 +645,71 @@ export default function CoachScreen() {
         <View
           style={[
             styles.pastDayBanner,
-            { backgroundColor: t.cardElevated, borderBottomColor: t.border },
+            { backgroundColor: p.surface, borderColor: p.surfaceBorder },
           ]}
         >
-          <Caption variant="caption2" color={t.textSecondary}>
+          <Caption variant="caption2" color={p.textSecondary}>
             Viewing history from {selectedDate}
           </Caption>
           <Pressable
             onPress={() => setSelectedDate(todayISO())}
-            style={[styles.jumpTodayBtn, { backgroundColor: t.accent }]}
+            style={[styles.jumpTodayBtn, { backgroundColor: p.brand }]}
           >
-            <Caption variant="caption2" style={{ fontWeight: "700", color: "#fff" }}>
+            <Caption
+              variant="caption2"
+              style={{ fontWeight: "700", color: "#fff" }}
+            >
               Back to Today
             </Caption>
           </Pressable>
         </View>
+      )}
+
+      {/* ─── Scoped Weekly Health Report Banner (when opened from CoachReport) ─── */}
+      {healthReportMode && (
+        <Animated.View
+          entering={FadeIn.duration(220)}
+          style={{
+            marginHorizontal: spacing.md,
+            marginBottom: spacing.xs,
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+            borderRadius: 18,
+            backgroundColor: "#1d1d42",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+          }}
+        >
+          <View style={{ flex: 1, gap: 2 }}>
+            <Body
+              variant="subhead"
+              style={{ fontWeight: "800" }}
+              color="#7af1c7"
+            >
+              Weekly Health Report Q&A
+            </Body>
+            <Caption variant="caption2" color="#cfcde8">
+              Scoped strictly to your 14-day Diet, Sleep, Water, Steps & Weight report.
+            </Caption>
+          </View>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setHealthReportMode(false);
+            }}
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 7,
+              borderRadius: 999,
+              backgroundColor: "rgba(255,255,255,0.14)",
+            }}
+          >
+            <Caption variant="caption2" style={{ fontWeight: "700", color: "#ffffff" }}>
+              Exit
+            </Caption>
+          </Pressable>
+        </Animated.View>
       )}
 
       {/* ─── 30-Day Cycle Archive Banner (PDF First, Then Delete) ─── */}
@@ -588,7 +782,9 @@ export default function CoachScreen() {
         keyExtractor={(m) => m.id}
         contentContainerStyle={[styles.list, { paddingBottom: spacing.lg }]}
         showsVerticalScrollIndicator={false}
-        ListHeaderComponent={<CoachHeader />}
+        ListHeaderComponent={
+          exchanges.length === 0 && !pendingUserMsg ? <CoachHeader /> : null
+        }
         renderItem={({ item, index }) => (
           <MessageBubble message={item} index={index} />
         )}
@@ -620,40 +816,83 @@ export default function CoachScreen() {
         onContentSizeChange={scrollToEnd}
       />
 
-      {/* Quick Action Pills (persistent after first use on Today) */}
-      {!showQuickActions && isToday && (
+      {/* Scoped Weekly Report Suggested Questions */}
+      {healthReportMode && isToday && reportBundle && (
         <Animated.View entering={FadeIn.duration(200)}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.pillRow}
-            style={[styles.pillScroll, { borderTopColor: t.border }]}
+            style={styles.pillScroll}
           >
-            {COACH_QUICK_ACTIONS.map((action) => (
+            {reportBundle.suggestedQuestions.map((q) => (
               <Pressable
-                key={action.label}
-                onPress={() => handleQuickAction(action)}
+                key={q}
+                onPress={() => sendMessage(q)}
                 disabled={isTyping}
                 style={[
                   styles.pill,
-                  { backgroundColor: t.card, opacity: isTyping ? 0.5 : 1 },
+                  {
+                    backgroundColor: "#eae6fd",
+                    borderColor: "#4f3eef40",
+                    opacity: isTyping ? 0.5 : 1,
+                  },
                 ]}
               >
-                <PlatformSymbol
-                  ios={action.icon.ios}
-                  material={action.icon.android}
-                  tintColor={action.color}
-                  size={12}
-                />
                 <Caption
-                  variant="caption2"
-                  color={t.textSecondary}
-                  style={{ fontWeight: "600" }}
+                  variant="footnote"
+                  color="#3a2fd0"
+                  style={{ fontWeight: "700" }}
                 >
-                  {action.label}
+                  {q}
                 </Caption>
               </Pressable>
             ))}
+          </ScrollView>
+        </Animated.View>
+      )}
+
+      {/* Quick Action Pills (persistent after first use on Today) */}
+      {!healthReportMode && !showQuickActions && isToday && (
+        <Animated.View entering={FadeIn.duration(200)}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.pillRow}
+            style={styles.pillScroll}
+          >
+            {COACH_QUICK_ACTIONS.map((action, idx) => {
+              const isUrgent = idx === 0;
+              return (
+                <Pressable
+                  key={action.label}
+                  onPress={() => handleQuickAction(action)}
+                  disabled={isTyping}
+                  style={[
+                    styles.pill,
+                    {
+                      backgroundColor: isUrgent ? p.urgentPillBg : p.pillBg,
+                      borderColor: isUrgent ? p.urgentPillBorder : p.pillBorder,
+                      opacity: isTyping ? 0.5 : 1,
+                    },
+                  ]}
+                >
+                  <PlatformSymbol
+                    ios={action.icon.ios}
+                    material={action.icon.android}
+                    tintColor={action.color}
+                    size={14}
+                  />
+                  <Caption
+                    variant="footnote"
+                    color={isUrgent ? p.urgentPillText : p.pillText}
+                    style={{ fontWeight: "700" }}
+                  >
+                    {action.label}
+                  </Caption>
+                </Pressable>
+              );
+            })}
           </ScrollView>
         </Animated.View>
       )}
@@ -664,10 +903,8 @@ export default function CoachScreen() {
         style={[
           styles.inputBar,
           {
-            backgroundColor: t.card,
-            borderTopColor: t.border,
-            paddingBottom: insets.bottom + spacing.lg,
-            marginBottom: spacing["2xl"],
+            backgroundColor: p.screenBg,
+            paddingBottom: keyboardVisible ? spacing.sm : tabBarClearance,
           },
         ]}
       >
@@ -678,16 +915,20 @@ export default function CoachScreen() {
               style={[
                 styles.input,
                 {
-                  backgroundColor: t.background,
-                  color: t.textPrimary,
-                  borderColor: t.border,
+                  backgroundColor: p.inputBg,
+                  color: p.textPrimary,
+                  borderColor: p.inputBorder,
                 },
               ]}
               value={input}
               onChangeText={setInput}
-              placeholder="Talk to your coach..."
-              placeholderTextColor={t.textMuted}
-              selectionColor={t.accent}
+              placeholder={
+                healthReportMode
+                  ? "Ask about your weekly health report..."
+                  : "Talk to your coach..."
+              }
+              placeholderTextColor={p.textMuted}
+              selectionColor={p.brand}
               multiline={false}
               numberOfLines={1}
               scrollEnabled
@@ -709,23 +950,23 @@ export default function CoachScreen() {
               styles.inputRow,
               {
                 justifyContent: "center",
-                paddingVertical: spacing.sm,
-                backgroundColor: t.background,
-                borderRadius: 24,
+                paddingVertical: spacing.md,
+                backgroundColor: p.surface,
+                borderRadius: 26,
                 borderWidth: 1,
-                borderColor: t.border,
+                borderColor: p.surfaceBorder,
               },
             ]}
           >
             <PlatformSymbol
               ios="arrow.uturn.backward"
               material="replay"
-              tintColor={t.accent}
+              tintColor={p.brand}
               size={16}
             />
             <Body
               variant="callout"
-              color={t.accent}
+              color={p.brand}
               style={{ fontWeight: "600", marginLeft: 6 }}
             >
               Switch to Today's Chat Box to send messages

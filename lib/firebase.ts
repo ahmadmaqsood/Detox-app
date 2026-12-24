@@ -97,6 +97,7 @@ export function getFirestoreDb(): Firestore | null {
   try {
     _db = initializeFirestore(app, {
       ignoreUndefinedProperties: true,
+      experimentalAutoDetectLongPolling: true,
     });
   } catch {
     _db = getFirestore(app);

@@ -4,7 +4,21 @@ import { LogBox } from "react-native";
 LogBox.ignoreLogs([
   "expo-notifications: Android Push notifications (remote notifications) functionality provided by expo-notifications was removed from Expo Go",
   "`expo-notifications` functionality is not fully supported in Expo Go",
+  "@firebase/firestore: Firestore",
+  "Could not reach Cloud Firestore backend",
+  "Failed to get document because the client is offline",
 ]);
+
+function isOfflineNoise(args: any[]): boolean {
+  const joined = args
+    .map((a) => (typeof a === "string" ? a : a?.message ?? ""))
+    .join(" ");
+  return (
+    joined.includes("Could not reach Cloud Firestore backend") ||
+    joined.includes("client is offline") ||
+    joined.includes("auth/network-request-failed")
+  );
+}
 
 if (__DEV__) {
   const originalError = console.error;
@@ -16,6 +30,11 @@ if (__DEV__) {
         "expo-notifications: Android Push notifications (remote notifications)",
       )
     ) {
+      return;
+    }
+    if (isOfflineNoise(args)) {
+      // Log offline notice as a plain terminal message instead of blocking the UI with a red LogBox toast
+      console.log("[Offline]", ...args);
       return;
     }
     originalError(...args);

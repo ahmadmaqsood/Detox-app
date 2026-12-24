@@ -1,6 +1,8 @@
 import { useEffect } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
 import { useRouter } from "expo-router";
+
+import { HabitLoader } from "@/components/HabitLoader";
 
 import { getLocalOnboardingComplete } from "@/lib/onboardingLocal";
 import { useAuth } from "@/store/AuthContext";
@@ -45,7 +47,7 @@ export default function Index() {
         justifyContent: "center",
       }}
     >
-      <ActivityIndicator size="large" color={t.accent} />
+      <HabitLoader size={124} />
     </View>
   );
 }

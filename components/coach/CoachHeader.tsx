@@ -11,12 +11,11 @@ import Animated, {
 
 import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { Caption, Heading } from "@/components/Typography";
-import { coachStyles as styles } from "@/components/coach/styles";
+import { coachStyles as styles, useCoachPalette } from "@/components/coach/styles";
 import { spacing } from "@/theme/spacing";
-import { useAppTheme } from "@/theme";
 
 export function CoachHeader() {
-  const t = useAppTheme();
+  const p = useCoachPalette();
   const pulse = useSharedValue(1);
 
   useEffect(() => {
@@ -41,27 +40,29 @@ export function CoachHeader() {
     >
       <Animated.View style={pulseStyle}>
         <View
-          style={[styles.coachAvatarOuter, { borderColor: t.accent + "25" }]}
+          style={[styles.coachAvatarOuter, { borderColor: p.brandSoft }]}
         >
-          <View style={[styles.coachAvatar, { backgroundColor: t.accent + "18" }]}>
+          <View style={[styles.coachAvatar, { backgroundColor: p.brandSoft }]}>
             <PlatformSymbol
               ios="brain.head.profile.fill"
               material="psychology"
-              tintColor={t.accent}
-              size={28}
+              tintColor={p.brand}
+              size={26}
             />
           </View>
         </View>
       </Animated.View>
 
-      <Heading variant="title3">AI Coach</Heading>
+      <Heading variant="title3" style={{ color: p.textPrimary }}>
+        AI Coach
+      </Heading>
 
-      <View style={[styles.onlineBadge, { backgroundColor: t.accent + "20" }]}>
-        <View style={[styles.onlineDot, { backgroundColor: t.accent }]} />
+      <View style={[styles.onlineBadge, { backgroundColor: p.todayBadgeBg }]}>
+        <View style={[styles.onlineDot, { backgroundColor: p.onlineDot }]} />
         <Caption
           variant="caption2"
-          color={t.accent}
-          style={{ fontWeight: "600" }}
+          color={p.onlineText}
+          style={{ fontWeight: "700" }}
         >
           Online
         </Caption>
@@ -69,7 +70,7 @@ export function CoachHeader() {
 
       <Caption
         variant="footnote"
-        color={t.textMuted}
+        color={p.textMuted}
         style={{ textAlign: "center", maxWidth: 260 }}
       >
         Direct. No excuses. Action only.
@@ -78,7 +79,7 @@ export function CoachHeader() {
       <View
         style={[
           styles.headerDivider,
-          { backgroundColor: t.border, marginBottom: spacing.xs },
+          { backgroundColor: p.surfaceBorder, marginBottom: spacing.xs },
         ]}
       />
     </Animated.View>

@@ -1,4 +1,9 @@
-export { generateResponse, getAutoMessage } from "./aiEngine";
+export {
+  generateResponse,
+  generateHybridResponse,
+  getAutoMessage,
+  type HybridCoachResult,
+} from "./aiEngine";
 export { getUserContext, type UserContext } from "./contextBuilder";
 
 export * from "./dateUtils";
