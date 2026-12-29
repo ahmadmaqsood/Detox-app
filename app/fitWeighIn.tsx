@@ -39,7 +39,7 @@ export default function FitWeighInScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const [kg, setKg] = useState(74.7);
+  const [kg, setKg] = useState(70.0);
   const [prevKg, setPrevKg] = useState<number | null>(null);
   const kgRef = useRef(kg);
   kgRef.current = kg;

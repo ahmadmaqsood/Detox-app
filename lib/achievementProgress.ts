@@ -15,6 +15,10 @@ import {
   getSpiritualChallengesDashboard,
 } from "@/lib/firestoreDatabase";
 import { MASTER_ACHIEVEMENTS } from "@/lib/seed/masterCatalog";
+import {
+  computeSpiritualAchievementMetrics,
+  type SpiritualAchievementMetrics,
+} from "@/lib/spiritual/spiritualStorage";
 import type {
   AchievementCategoryTag,
   BodyWeightEntry,
@@ -215,6 +219,7 @@ export interface AchievementStatsSnapshot {
   bodyWeights: BodyWeightEntry[];
   goalWeightKg: number | null;
   spiritualDashboard: SpiritualChallengeDashboard[];
+  spiritualMetrics?: SpiritualAchievementMetrics;
 }
 
 export async function loadAchievementSnapshot(): Promise<AchievementStatsSnapshot> {
@@ -235,6 +240,7 @@ export async function loadAchievementSnapshot(): Promise<AchievementStatsSnapsho
     bodyWeights,
     goalWeightKg,
     spiritualDashboard,
+    spiritualMetrics,
   ] = await Promise.all([
     getGlobalStreak().catch(() => 0),
     getGlobalLongestStreak().catch(() => 0),
@@ -251,6 +257,7 @@ export async function loadAchievementSnapshot(): Promise<AchievementStatsSnapsho
     getSpiritualChallengesDashboard(today).catch(
       () => [] as SpiritualChallengeDashboard[],
     ),
+    computeSpiritualAchievementMetrics(today).catch(() => undefined),
   ]);
 
   return {
@@ -267,6 +274,7 @@ export async function loadAchievementSnapshot(): Promise<AchievementStatsSnapsho
     bodyWeights,
     goalWeightKg,
     spiritualDashboard,
+    spiritualMetrics,
   };
 }
 
@@ -384,45 +392,55 @@ export function evaluateAchievementProgress(
     spiritual_01: Math.max(
       countHabitDaysMatching(s.entries, ["fajr"]),
       findSpiritualStreak(s.spiritualDashboard, ["fajr"]),
+      s.spiritualMetrics?.fajrDays ?? 0,
     ),
     spiritual_02: Math.max(
       countHabitDaysMatching(s.entries, ["5 prayer", "salah", "namaz"]),
       findSpiritualStreak(s.spiritualDashboard, ["salah", "prayer", "five"]) > 0
         ? 1
         : 0,
+      s.spiritualMetrics?.allFivePrayerDays ?? 0,
     ),
     spiritual_03: Math.max(
       countHabitDaysMatching(s.entries, ["salah", "prayer", "namaz"]),
       findSpiritualStreak(s.spiritualDashboard, ["salah", "prayer"]),
       spiritualCatDays,
+      s.spiritualMetrics?.anyPrayerDays ?? 0,
     ),
     spiritual_04: Math.max(
       countHabitDaysMatching(s.entries, ["quran", "tilawat"]),
       findSpiritualStreak(s.spiritualDashboard, ["quran"]),
+      s.spiritualMetrics?.quranDays ?? 0,
     ),
     spiritual_05: Math.max(
       countHabitDaysMatching(s.entries, ["dhikr", "zikr", "tasbih"]),
       findSpiritualStreak(s.spiritualDashboard, ["dhikr", "zikr"]),
+      s.spiritualMetrics?.tasbihDays ?? 0,
     ),
     spiritual_06: Math.max(
       countHabitDaysMatching(s.entries, ["azkar", "adhkar"]),
       findSpiritualStreak(s.spiritualDashboard, ["azkar", "adhkar"]),
+      s.spiritualMetrics?.adhkarDays ?? 0,
     ),
     spiritual_07: Math.max(
       countHabitDaysMatching(s.entries, ["jummah", "kahf", "friday"]),
       findSpiritualStreak(s.spiritualDashboard, ["jummah", "kahf"]),
+      s.spiritualMetrics?.alKahfFridays ?? 0,
     ),
     spiritual_08: Math.max(
       countHabitDaysMatching(s.entries, ["tahajjud", "qiyam"]),
       findSpiritualStreak(s.spiritualDashboard, ["tahajjud"]),
+      s.spiritualMetrics?.tahajjudNights ?? 0,
     ),
     spiritual_09: Math.max(
       countHabitDaysMatching(s.entries, ["sadaqah", "charity"]),
       findSpiritualStreak(s.spiritualDashboard, ["sadaqah", "charity"]),
+      s.spiritualMetrics?.sadaqahDays ?? 0,
     ),
     spiritual_10: Math.max(
       countHabitDaysMatching(s.entries, ["fast", "roza", "sawm"]),
       findSpiritualStreak(s.spiritualDashboard, ["fast"]),
+      s.spiritualMetrics?.fastingDays ?? 0,
     ),
 
     // ─── PHYSICAL ───────────────────────────────────────────

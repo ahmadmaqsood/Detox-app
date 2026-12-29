@@ -1,11 +1,18 @@
-import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+/**
+ * Floating dark pill bottom tab bar matching the redesigned theme:
+ * Home | Challenges | Mint `+` FAB (opens QuickAddSheet) | Coach | Profile
+ * Active tab expands cleanly into a crisp white pill with dark icon + label.
+ */
+
+import { Ionicons } from "@expo/vector-icons";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
-import { Pressable, StyleSheet, View, Platform } from "react-native";
+import * as Haptics from "expo-haptics";
+import React, { useState } from "react";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useAppTheme } from "@/theme";
-import { spacing, radius } from "@/theme/spacing";
+import { QuickAddSheet } from "@/components/navigation/QuickAddSheet";
+import { SPIRITUAL_COLORS } from "@/lib/spiritual/spiritualTheme";
 
 type TabKey = "today" | "challenges" | "coach" | "profile";
 
@@ -13,23 +20,31 @@ const TAB_ORDER: TabKey[] = ["today", "challenges", "coach", "profile"];
 
 const TAB_META: Record<
   TabKey,
-  { label: string; icon: { active: string; inactive: string; lib: "mci" | "ion" } }
+  {
+    label: string;
+    activeIcon: keyof typeof Ionicons.glyphMap;
+    inactiveIcon: keyof typeof Ionicons.glyphMap;
+  }
 > = {
   today: {
     label: "Home",
-    icon: { active: "calendar-today", inactive: "calendar-blank-outline", lib: "mci" },
+    activeIcon: "home",
+    inactiveIcon: "home-outline",
   },
   challenges: {
     label: "Challenges",
-    icon: { active: "trophy", inactive: "trophy-outline", lib: "mci" },
+    activeIcon: "trophy",
+    inactiveIcon: "trophy-outline",
   },
   coach: {
     label: "Coach",
-    icon: { active: "chatbubbles", inactive: "chatbubbles-outline", lib: "ion" },
+    activeIcon: "chatbubble",
+    inactiveIcon: "chatbubble-outline",
   },
   profile: {
     label: "Profile",
-    icon: { active: "person-circle", inactive: "person-circle-outline", lib: "ion" },
+    activeIcon: "person",
+    inactiveIcon: "person-outline",
   },
 };
 
@@ -38,58 +53,51 @@ function isTabKey(name: string): name is TabKey {
 }
 
 export function GlassTabBar(props: BottomTabBarProps) {
-  const t = useAppTheme();
   const insets = useSafeAreaInsets();
-  const router = useRouter();
-
-  const onPlus = () => {
-    router.push("/addHabit");
-  };
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
 
   return (
-    <View
-      pointerEvents="box-none"
-      style={[
-        styles.root,
-        { paddingBottom: Math.max(insets.bottom, Platform.OS === "ios" ? 12 : 10) + 4 },
-      ]}
-    >
+    <>
       <View
+        pointerEvents="box-none"
         style={[
-          styles.bar,
-          {
-            backgroundColor: "rgba(10, 15, 25, 0.94)",
-            borderColor: "rgba(255, 255, 255, 0.14)",
-            shadowColor: "#000",
-          },
+          styles.root,
+          { paddingBottom: Math.max(insets.bottom, Platform.OS === "ios" ? 12 : 10) + 4 },
         ]}
       >
-        {TAB_ORDER.slice(0, 2).map((key) => (
-          <TabItem key={key} tabKey={key} {...props} />
-        ))}
+        <View style={styles.bar}>
+          {TAB_ORDER.slice(0, 2).map((key) => (
+            <TabItem key={key} tabKey={key} {...props} />
+          ))}
 
-        <View style={styles.plusSlot}>
+          {/* Center Mint + FAB */}
           <Pressable
-            onPress={onPlus}
-            hitSlop={12}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => { });
+              setQuickAddOpen(true);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Quick add"
             style={({ pressed }) => [
               styles.plusBtn,
-              {
-                backgroundColor: t.accent,
-                opacity: pressed ? 0.85 : 1,
-                shadowColor: t.accent,
-              },
+              pressed && { opacity: 0.88, transform: [{ scale: 0.94 }] },
             ]}
           >
-            <Ionicons name="add" size={30} color={t.textInverse} />
+            <Ionicons name="add" size={28} color={SPIRITUAL_COLORS.mintInk} />
           </Pressable>
-        </View>
 
-        {TAB_ORDER.slice(2).map((key) => (
-          <TabItem key={key} tabKey={key} {...props} />
-        ))}
+          {TAB_ORDER.slice(2).map((key) => (
+            <TabItem key={key} tabKey={key} {...props} />
+          ))}
+        </View>
       </View>
-    </View>
+
+      <QuickAddSheet
+        visible={quickAddOpen}
+        onClose={() => setQuickAddOpen(false)}
+      />
+    </>
   );
 }
 
@@ -99,55 +107,50 @@ function TabItem({
   descriptors,
   navigation,
 }: BottomTabBarProps & { tabKey: TabKey }) {
-  const t = useAppTheme();
-
   const route = state.routes.find((r) => r.name === tabKey);
   if (!route || !isTabKey(route.name)) return null;
 
   const index = state.routes.findIndex((r) => r.key === route.key);
   const focused = state.index === index;
-
-  const { icon } = TAB_META[tabKey];
-  const color = focused ? t.tabIconSelected : t.tabIconDefault;
-  const glyph = focused ? icon.active : icon.inactive;
+  const meta = TAB_META[tabKey];
 
   const onPress = () => {
-    const event = navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
+    Haptics.selectionAsync().catch(() => { });
+    const event = navigation.emit({
+      type: "tabPress",
+      target: route.key,
+      canPreventDefault: true,
+    });
     if (!focused && !event.defaultPrevented) {
       navigation.navigate(route.name);
     }
   };
 
-  const onLongPress = () => {
-    navigation.emit({ type: "tabLongPress", target: route.key });
-  };
-
   const accessibilityLabel =
-    descriptors[route.key]?.options?.tabBarAccessibilityLabel ?? TAB_META[tabKey].label;
+    descriptors[route.key]?.options?.tabBarAccessibilityLabel ?? meta.label;
 
   return (
     <Pressable
       onPress={onPress}
-      onLongPress={onLongPress}
-      accessibilityRole="button"
+      accessibilityRole="tab"
       accessibilityState={focused ? { selected: true } : {}}
       accessibilityLabel={accessibilityLabel}
       style={({ pressed }) => [
         styles.item,
-        { opacity: pressed ? 0.7 : 1 },
+        focused && styles.itemFocused,
+        pressed && !focused && { opacity: 0.72 },
       ]}
     >
-      <View style={[styles.iconWrap, focused && { backgroundColor: t.accent + "18" }]}>
-        {icon.lib === "mci" ? (
-          <MaterialCommunityIcons
-            name={glyph as any}
-            size={24}
-            color={color}
-          />
-        ) : (
-          <Ionicons name={glyph as any} size={24} color={color} />
-        )}
-      </View>
+      <Ionicons
+        name={focused ? meta.activeIcon : meta.inactiveIcon}
+        size={20}
+        color={focused ? SPIRITUAL_COLORS.lightInk : "rgba(255,255,255,0.78)"}
+      />
+      {focused ? (
+        <Text numberOfLines={1} style={styles.activeLabel}>
+          {meta.label}
+        </Text>
+      ) : null}
     </Pressable>
   );
 }
@@ -158,76 +161,52 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: 16,
   },
   bar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    borderRadius: radius.full,
-    borderWidth: 1,
-    height: 64,
-    paddingHorizontal: spacing.md,
+    backgroundColor: SPIRITUAL_COLORS.navDark,
+    borderRadius: 34,
+    height: 68,
+    paddingHorizontal: 7,
+    gap: 4,
     ...Platform.select({
       ios: {
+        shadowColor: "#000",
         shadowOpacity: 0.22,
         shadowRadius: 18,
         shadowOffset: { width: 0, height: 10 },
       },
-      android: {
-        elevation: 14,
-      },
-      default: {
-        shadowOpacity: 0.22,
-        shadowRadius: 18,
-        shadowOffset: { width: 0, height: 10 },
-      },
+      android: { elevation: 12 },
     }),
   },
   item: {
-    width: 52,
-    height: 64,
+    flex: 1,
+    height: 54,
+    borderRadius: 27,
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    gap: 6,
   },
-  iconWrap: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    alignItems: "center",
-    justifyContent: "center",
+  itemFocused: {
+    flex: 1.95,
+    backgroundColor: "#FFFFFF",
+    paddingHorizontal: 14,
   },
-  plusSlot: {
-    width: 66,
-    height: 64,
-    alignItems: "center",
-    justifyContent: "center",
+  activeLabel: {
+    fontSize: 13.5,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
   },
   plusBtn: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: SPIRITUAL_COLORS.mint,
     alignItems: "center",
     justifyContent: "center",
-    marginTop: -16,
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.18)",
-    ...Platform.select({
-      ios: {
-        shadowOpacity: 0.35,
-        shadowRadius: 18,
-        shadowOffset: { width: 0, height: 10 },
-      },
-      android: {
-        elevation: 18,
-      },
-      default: {
-        shadowOpacity: 0.35,
-        shadowRadius: 18,
-        shadowOffset: { width: 0, height: 10 },
-      },
-    }),
   },
 });
-
-

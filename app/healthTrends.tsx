@@ -362,7 +362,7 @@ export default function HealthTrendsScreen() {
   }, [weights, latestKg, goals.goalKg]);
 
   const openCoachReport = () => {
-    Haptics.selectionAsync().catch(() => {});
+    Haptics.selectionAsync().catch(() => { });
     router.push({ pathname: "/healthCoachReport", params: { source: sourceModule } } as any);
   };
 
@@ -397,7 +397,7 @@ export default function HealthTrendsScreen() {
             <Pressable
               key={t.key}
               onPress={() => {
-                Haptics.selectionAsync().catch(() => {});
+                Haptics.selectionAsync().catch(() => { });
                 setTab(t.key);
                 setSelectedBarIdx(Math.max(0, snaps.length - 1));
               }}
@@ -474,13 +474,22 @@ export default function HealthTrendsScreen() {
           />
         )}
 
-        {/* Tab 6: Weight 7-Point Line Chart */}
+        {/* Tab 6: Weight 7-Point Line Chart (only shows real logged weigh-ins) */}
         {tab === "weight" && (
-          <WeightHistoryChartCard
-            latestKg={latestKg}
-            subtitle={weightSub}
-            logs={weights}
-          />
+          weights.length === 0 ? (
+            <View style={styles.listCard}>
+              <Text style={styles.listHeading}>No weigh-ins yet</Text>
+              <Text style={styles.emptyTxt}>
+                Log your starting weight in Fitness → Weight to see your weekly trend line here.
+              </Text>
+            </View>
+          ) : (
+            <WeightHistoryChartCard
+              latestKg={latestKg}
+              subtitle={weightSub}
+              logs={weights}
+            />
+          )
         )}
 
         {/* Metric-Specific Dark #1D1D42 Coach Card (present on EVERY tab!) */}
@@ -596,7 +605,7 @@ function AvgTile({
   return (
     <Pressable
       onPress={() => {
-        Haptics.selectionAsync().catch(() => {});
+        Haptics.selectionAsync().catch(() => { });
         onPress();
       }}
       style={({ pressed }) => [styles.avgCard, pressed && { opacity: 0.9 }]}

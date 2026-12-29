@@ -20,6 +20,7 @@ import { FitAthleteFigure } from "@/components/health/figures/FitAthleteFigure";
 import { HealthBottomNav } from "@/components/health/HealthBottomNav";
 import { ActionButton, HealthHeader } from "@/components/health/HealthPrimitives";
 import { sumSlotItems } from "@/lib/health/calculations";
+import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { searchFoods } from "@/lib/health/foodCatalog";
 import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
 import {
@@ -28,6 +29,7 @@ import {
   getMealSlots,
   makeId,
   saveMealSlot,
+  seedStarterMealSlots,
 } from "@/lib/health/healthStorage";
 import { HEALTH_COLORS, HEALTH_RADIUS } from "@/lib/health/healthTheme";
 import type { FoodItem, MealSlot, MealSlotItem } from "@/lib/health/types";
@@ -112,11 +114,13 @@ export default function DietPlanScreen() {
   const handleSaveSlot = async () => {
     if (!editing) return;
     const localTime = `${String(hour24).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    const resolvedName = slotName.trim() || editing.name;
     const next: MealSlot = {
       ...editing,
-      name: slotName.trim() || editing.name,
+      name: resolvedName,
       localTime,
       items: editItems,
+      dishVisual: resolveDishVisual(resolvedName, editItems),
       alarm: alarmOn,
       headsUpMin: headsUpOn ? 10 : 0,
       repeatMin: repeatOn ? 60 : 0,
@@ -128,8 +132,15 @@ export default function DietPlanScreen() {
     void rebuildHealthNotifications();
   };
 
+  const handleLoadStarter = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const seeded = await seedStarterMealSlots();
+    setSlots(seeded);
+    void rebuildHealthNotifications();
+  };
+
   const applyCoachProteinBoost = async () => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
     const dinner = slots.find((s) => s.name.toLowerCase().includes("dinner"));
     const lunch = slots.find((s) => s.name.toLowerCase().includes("lunch"));
     if (dinner) {
@@ -189,19 +200,21 @@ export default function DietPlanScreen() {
             />
           </View>
           <Text style={styles.heroNote}>
-            {proteinGap >= 10
-              ? `Protein goal is ${targetProtein} g, so this plan is ${proteinGap} g short.`
-              : `Hits your ${targetProtein} g protein target cleanly.`}
+            {foodSlots.length === 0
+              ? `Add your daily meal times below to plan toward ${targetKcal.toLocaleString()} kcal and ${targetProtein} g protein.`
+              : proteinGap >= 10
+                ? `Protein goal is ${targetProtein} g, so this plan is ${proteinGap} g short.`
+                : `Hits your ${targetProtein} g protein target cleanly.`}
           </Text>
         </View>
 
-        {/* White Coach Card w/ Apply the fix */}
-        {proteinGap >= 10 && (
+        {/* White Coach Card w/ Apply the fix (only shown once user has 2+ meals in plan) */}
+        {foodSlots.length >= 2 && proteinGap >= 10 && (
           <View style={styles.coachCard}>
             <CoachFigure size={48} />
             <View style={{ flex: 1, gap: 8 }}>
               <Text style={styles.coachText}>
-                Make dinner 200 g chicken and lunch 3 eggs. That adds ~22 g protein and still fits.
+                Your plan is {proteinGap} g short on protein. Boost chicken or eggs in your main meals to close the gap.
               </Text>
               <Pressable onPress={applyCoachProteinBoost} style={styles.lavBtn}>
                 <Text style={styles.lavBtnText}>Apply the fix</Text>
@@ -210,83 +223,101 @@ export default function DietPlanScreen() {
           </View>
         )}
 
-        {/* Vertical Timeline */}
-        <View style={styles.timelineWrap}>
-          <View style={styles.timelineLine} />
-          {slots.map((slot) => {
-            const totals = sumSlotItems(slot.items);
-            return (
-              <Pressable
-                key={slot.id}
-                onPress={() => openEditor(slot)}
-                style={styles.timelineRow}
-              >
-                <View
-                  style={[
-                    styles.timeBadge,
-                    slot.isGymMarker && { backgroundColor: HEALTH_COLORS.darkBg },
-                  ]}
+        {/* Empty State for Brand-New Users OR Vertical Timeline */}
+        {slots.length === 0 ? (
+          <View style={styles.emptyPlanCard}>
+            <DishFigure kind="plate" size={76} withTile animated />
+            <Text style={styles.emptyPlanTitle}>No meal times yet</Text>
+            <Text style={styles.emptyPlanSub}>
+              Add your own breakfast, lunch, or dinner times — or load a starter template you can edit freely.
+            </Text>
+            <Pressable onPress={handleLoadStarter} style={[styles.lavBtn, { alignSelf: "center" }]}>
+              <Text style={styles.lavBtnText}>Load starter template</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.timelineWrap}>
+            <View style={styles.timelineLine} />
+            {slots.map((slot) => {
+              const totals = sumSlotItems(slot.items);
+              return (
+                <Pressable
+                  key={slot.id}
+                  onPress={() => openEditor(slot)}
+                  style={styles.timelineRow}
                 >
-                  <Text
+                  <View
                     style={[
-                      styles.timeBadgeText,
-                      slot.isGymMarker && { color: "#FFFFFF" },
+                      styles.timeBadge,
+                      slot.isGymMarker && { backgroundColor: HEALTH_COLORS.darkBg },
                     ]}
                   >
-                    {formatShortTime(slot.localTime)}
-                  </Text>
-                </View>
-
-                <View
-                  style={[
-                    styles.slotCard,
-                    slot.isGymMarker && { backgroundColor: HEALTH_COLORS.darkBg },
-                  ]}
-                >
-                  {slot.isGymMarker ? (
-                    <FitAthleteFigure move="gym" size={48} />
-                  ) : (
-                    <DishFigure kind={slot.dishVisual ?? "plate"} size={48} animated={false} />
-                  )}
-                  <View style={{ flex: 1, gap: 1 }}>
                     <Text
                       style={[
-                        styles.slotEyebrow,
-                        slot.isGymMarker && { color: HEALTH_COLORS.action },
-                      ]}
-                    >
-                      {slot.isGymMarker ? "FITNESS" : slot.name}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.slotName,
+                        styles.timeBadgeText,
                         slot.isGymMarker && { color: "#FFFFFF" },
                       ]}
-                      numberOfLines={2}
                     >
-                      {slot.isGymMarker
-                        ? "Gym"
-                        : slot.items.map((i) => i.name).slice(0, 2).join(" and ") || slot.name}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.slotSub,
-                        slot.isGymMarker && { color: HEALTH_COLORS.darkMuted },
-                      ]}
-                    >
-                      {slot.isGymMarker
-                        ? "From your Fitness plan"
-                        : `${totals.kcal} kcal, ${totals.proteinG} g protein`}
+                      {formatShortTime(slot.localTime)}
                     </Text>
                   </View>
-                  {!slot.isGymMarker && (
-                    <Ionicons name="pencil-outline" size={16} color={HEALTH_COLORS.muted} />
-                  )}
-                </View>
-              </Pressable>
-            );
-          })}
-        </View>
+
+                  <View
+                    style={[
+                      styles.slotCard,
+                      slot.isGymMarker && { backgroundColor: HEALTH_COLORS.darkBg },
+                    ]}
+                  >
+                    {slot.isGymMarker ? (
+                      <FitAthleteFigure move="gym" size={48} />
+                    ) : (
+                      <DishFigure
+                        kind={slot.dishVisual ?? resolveDishVisual(slot.name, slot.items)}
+                        size={50}
+                        withTile
+                        animated={false}
+                      />
+                    )}
+                    <View style={{ flex: 1, gap: 1 }}>
+                      <Text
+                        style={[
+                          styles.slotEyebrow,
+                          slot.isGymMarker && { color: HEALTH_COLORS.action },
+                        ]}
+                      >
+                        {slot.isGymMarker ? "FITNESS" : slot.name}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.slotName,
+                          slot.isGymMarker && { color: "#FFFFFF" },
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {slot.isGymMarker
+                          ? "Gym"
+                          : slot.items.map((i) => i.name).slice(0, 2).join(" and ") || slot.name}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.slotSub,
+                          slot.isGymMarker && { color: HEALTH_COLORS.darkMuted },
+                        ]}
+                      >
+                        {slot.isGymMarker
+                          ? "From your Fitness plan"
+                          : `${totals.kcal} kcal, ${totals.proteinG} g protein`}
+                      </Text>
+                    </View>
+                    {!slot.isGymMarker && (
+                      <Ionicons name="pencil-outline" size={16} color={HEALTH_COLORS.muted} />
+                    )}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
 
         {/* Dashed + Add a meal time Button */}
         <Pressable
@@ -597,6 +628,21 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   lavBtnText: { fontSize: 13.5, fontWeight: "800", color: HEALTH_COLORS.primarySoftInk },
+  emptyPlanCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: HEALTH_RADIUS.card,
+    paddingVertical: 26,
+    paddingHorizontal: 20,
+    alignItems: "center",
+    gap: 10,
+  },
+  emptyPlanTitle: { fontSize: 17, fontWeight: "800", color: HEALTH_COLORS.ink },
+  emptyPlanSub: {
+    fontSize: 13.5,
+    color: HEALTH_COLORS.muted,
+    textAlign: "center",
+    lineHeight: 20,
+  },
 
   timelineWrap: { gap: 10, position: "relative" },
   timelineLine: {

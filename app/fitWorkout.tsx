@@ -87,7 +87,7 @@ export default function FitWorkoutScreen() {
   const [type, setType] = useState<WorkoutType>("gym");
   const [running, setRunning] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [weightKg, setWeightKg] = useState(74.7);
+  const [weightKg, setWeightKg] = useState(70);
   const startedAtRef = useRef<string>(new Date().toISOString());
 
   useEffect(() => {

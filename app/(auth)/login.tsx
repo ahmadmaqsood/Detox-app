@@ -1,240 +1,395 @@
-import { useCallback, useState } from "react";
+/**
+ * Log in Screen ("Welcome back")
+ * Features:
+ * - Dynamic SVG avatar (switches to worried expression on wrong password)
+ * - Email & Password inputs with show/hide toggle + "Forgot it?" link
+ * - Red inline mismatch error matching design ("That password doesn't match. Try again, or reset it.")
+ * - Soft-deleted account reactivation dialog
+ * - Mint "Log in" button, "Continue with Google", and Fingerprint quick-sign-in button
+ */
+
+import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import { Link, useRouter } from "expo-router";
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
-  TextInput,
+  Text,
   View,
 } from "react-native";
-import { Link, useRouter } from "expo-router";
-import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Card } from "@/components/Card";
-import { PlatformSymbol } from "@/components/PlatformSymbol";
-import { Body, Caption, Heading } from "@/components/Typography";
+import { AuthAvatar } from "@/components/auth/AuthIllustrations";
+import {
+  AUTH_COLORS,
+  AuthInput,
+  MintPrimaryButton,
+} from "@/components/auth/AuthPrimitives";
+import {
+  getLastSignedInEmail,
+  mapLoginError,
+  performEmailLogin,
+  performGoogleSignIn,
+} from "@/lib/auth/authService";
 import { openAdminReactivationEmail } from "@/lib/emailService";
-import { getUserProfile, requestAccountReactivation } from "@/lib/firestoreDatabase";
-import { signInWithEmail, signOutUser } from "@/lib/firebase";
-import { useAppTheme } from "@/theme";
-import { radius, spacing } from "@/theme/spacing";
-
-function mapAuthError(e: unknown): string {
-  const code = (e as { code?: string })?.code;
-  switch (code) {
-    case "auth/invalid-email":
-      return "That email doesn’t look valid.";
-    case "auth/user-disabled":
-      return "This account is disabled.";
-    case "auth/user-not-found":
-    case "auth/wrong-password":
-    case "auth/invalid-credential":
-      return "Wrong email or password.";
-    case "auth/too-many-requests":
-      return "Too many attempts. Try again later.";
-    default:
-      return "Couldn’t sign in. Check your details and try again.";
-  }
-}
+import { requestAccountReactivation } from "@/lib/firestoreDatabase";
+import { getAppSettings } from "@/lib/settings/settingsStorage";
+import { SPIRITUAL_CARD_SHADOW } from "@/lib/spiritual/spiritualTheme";
 
 export default function LoginScreen() {
-  const t = useAppTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [passwordMismatch, setPasswordMismatch] = useState(false);
+
+  useEffect(() => {
+    void getLastSignedInEmail().then((saved) => {
+      if (saved) setEmail(saved);
+    });
+  }, []);
 
   const onSubmit = useCallback(async () => {
     setError(null);
+    setPasswordMismatch(false);
+
     if (!email.trim() || !password) {
-      setError("Enter email and password.");
+      setError("Enter your email and password.");
       return;
     }
+
     setBusy(true);
     try {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      const cred = await signInWithEmail(email, password);
-      if (cred?.user) {
-        const profile = await getUserProfile(cred.user.uid);
-        if (profile && (profile.isDeleted === true || profile.isActive === false)) {
-          await signOutUser();
-          Alert.alert(
-            "Account Deactivated",
-            "This account has been marked as deleted/inactive. You cannot log in until an administrator approves your account.",
-            [
-              { text: "Cancel", style: "cancel" },
-              {
-                text: "Email Admin",
-                onPress: async () => {
-                  await requestAccountReactivation(cred.user.uid, email, profile?.firstName);
-                  await openAdminReactivationEmail(email, profile?.firstName, cred.user.uid);
-                  Alert.alert(
-                    "Request Sent",
-                    "Your reactivation request has been sent to the admin. Once approved, your account will be restored and you can log in.",
-                  );
-                },
+      const result = await performEmailLogin(email, password);
+      if (result.status === "deactivated") {
+        Alert.alert(
+          "Account Deactivated",
+          "This account has been marked as deleted/inactive. You cannot log in until an administrator approves your account.",
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Email Admin",
+              onPress: async () => {
+                await requestAccountReactivation(
+                  result.uid,
+                  result.email,
+                  result.firstName,
+                );
+                await openAdminReactivationEmail(
+                  result.email,
+                  result.firstName,
+                  result.uid,
+                );
+                Alert.alert(
+                  "Request Sent",
+                  "Your reactivation request has been sent to the admin.",
+                );
               },
-            ],
-          );
-          return;
-        }
+            },
+          ],
+        );
+        return;
       }
-      router.replace("/(drawer)/(tabs)/today");
+
+      void Haptics.notificationAsync(
+        Haptics.NotificationFeedbackType.Success,
+      ).catch(() => {});
+      router.replace("/(drawer)/(tabs)/today" as any);
     } catch (e) {
-      setError(mapAuthError(e));
+      const mapped = mapLoginError(e);
+      setError(mapped.message);
+      setPasswordMismatch(mapped.isPasswordMismatch);
+      void Haptics.notificationAsync(
+        Haptics.NotificationFeedbackType.Error,
+      ).catch(() => {});
     } finally {
       setBusy(false);
     }
   }, [email, password, router]);
 
+  const onGooglePress = useCallback(async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await performGoogleSignIn();
+      if (res.status === "ok") {
+        router.replace("/(drawer)/(tabs)/today" as any);
+      } else {
+        Alert.alert(
+          "Google Sign-In",
+          "Google OAuth requires a native dev build with your Google client IDs. You can sign in right now with email & password.",
+        );
+      }
+    } catch {
+      setError("Google sign-in was cancelled or unavailable.");
+    } finally {
+      setBusy(false);
+    }
+  }, [router]);
+
+  const onBiometricPress = useCallback(async () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const settings = await getAppSettings().catch(() => null);
+    if (!settings?.privacy.lockWithFingerprint) {
+      Alert.alert(
+        "Fingerprint unlock",
+        "Log in once with your email and enable Fingerprint lock in Settings → Privacy and lock.",
+      );
+      return;
+    }
+    Alert.alert(
+      "Fingerprint ready",
+      "Your session was signed out for security. Enter your password once to re-enable quick fingerprint unlock on this phone.",
+    );
+  }, []);
+
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: t.background }}
+      style={styles.root}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
+      <StatusBar barStyle="dark-content" />
       <ScrollView
         contentContainerStyle={[
           styles.scroll,
-          { paddingTop: insets.top + spacing.xl, paddingBottom: insets.bottom + spacing.xl },
+          {
+            paddingTop: Math.max(insets.top, 16) + 24,
+            paddingBottom: Math.max(insets.bottom, 16) + 16,
+          },
         ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <Pressable onPress={() => router.back()} hitSlop={12} style={styles.back}>
-          <PlatformSymbol ios="chevron.left" material="arrow-back" tintColor={t.textPrimary} size={22} />
-        </Pressable>
+        <View style={styles.hero}>
+          <AuthAvatar mood={passwordMismatch ? "worried" : "happy"} size={104} />
+          <Text style={styles.title}>Welcome back</Text>
+          <Text style={styles.subtitle}>Your streak is waiting for you.</Text>
+        </View>
 
-        <Heading variant="title1" style={styles.title}>
-          Welcome back
-        </Heading>
-        <Body variant="body" color={t.textSecondary} style={styles.sub}>
-          Sign in with your email to sync your data securely.
-        </Body>
-
-        <Card style={[styles.card, { backgroundColor: t.card }]}>
-          <Caption variant="caption2" color={t.textMuted} style={styles.label}>
-            Email
-          </Caption>
-          <TextInput
+        <View style={styles.form}>
+          <AuthInput
+            label="Email"
             value={email}
-            onChangeText={setEmail}
-            autoCapitalize="none"
-            autoCorrect={false}
+            onChangeText={(v) => {
+              setEmail(v);
+              if (error) setError(null);
+            }}
+            placeholder="name@example.com"
             keyboardType="email-address"
-            placeholder="you@example.com"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { color: t.textPrimary, borderColor: t.border }]}
-          />
-          <Caption variant="caption2" color={t.textMuted} style={[styles.label, styles.labelSp]}>
-            Password
-          </Caption>
-          <TextInput
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry
-            placeholder="••••••••"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { color: t.textPrimary, borderColor: t.border }]}
+            returnKeyType="next"
           />
 
-          <View style={styles.forgotRow}>
-            <Link href="/(auth)/forgot-password" asChild>
-              <Pressable hitSlop={8}>
-                <Caption variant="caption2" color={t.accent}>
-                  Forgot password?
-                </Caption>
-              </Pressable>
-            </Link>
-          </View>
+          <AuthInput
+            label="Password"
+            rightAction={
+              <Link href="/(auth)/forgot-password" asChild>
+                <Pressable hitSlop={8}>
+                  <Text style={styles.forgotLink}>Forgot it?</Text>
+                </Pressable>
+              </Link>
+            }
+            value={password}
+            onChangeText={(v) => {
+              setPassword(v);
+              if (error) {
+                setError(null);
+                setPasswordMismatch(false);
+              }
+            }}
+            placeholder="Your password"
+            secureTextEntry={!showPassword}
+            showPasswordToggle
+            passwordVisible={showPassword}
+            onTogglePassword={() => setShowPassword((s) => !s)}
+            hasError={passwordMismatch}
+            returnKeyType="done"
+            onSubmitEditing={onSubmit}
+          />
 
           {error ? (
-            <Caption variant="caption1" style={{ color: t.warning, marginTop: spacing.sm }}>
-              {error}
-            </Caption>
+            <View style={styles.errorRow}>
+              <Ionicons
+                name="alert-circle-outline"
+                size={16}
+                color={AUTH_COLORS.error}
+                style={{ marginTop: 1 }}
+              />
+              <Text style={styles.errorText}>{error}</Text>
+            </View>
           ) : null}
 
-          <Pressable
-            onPress={onSubmit}
-            disabled={busy}
-            style={[styles.primaryBtn, { backgroundColor: t.accent, opacity: busy ? 0.7 : 1 }]}
-          >
-            {busy ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Body variant="bodyMedium" style={{ color: "#fff", fontWeight: "700" }}>
-                Sign in
-              </Body>
-            )}
-          </Pressable>
+          <View style={{ marginTop: 6 }}>
+            <MintPrimaryButton
+              title="Log in"
+              onPress={onSubmit}
+              loading={busy}
+            />
+          </View>
 
+          <View style={styles.dividerRow}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>or</Text>
+            <View style={styles.dividerLine} />
+          </View>
+
+          <View style={styles.socialRow}>
+            <Pressable
+              onPress={onGooglePress}
+              disabled={busy}
+              style={({ pressed }) => [
+                styles.googleBtn,
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <Text style={styles.googleBtnText}>Continue with Google</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={onBiometricPress}
+              style={({ pressed }) => [
+                styles.biometricBtn,
+                pressed && { opacity: 0.85 },
+              ]}
+              accessibilityLabel="Fingerprint unlock"
+            >
+              <Ionicons
+                name="finger-print-outline"
+                size={23}
+                color={AUTH_COLORS.ink}
+              />
+            </Pressable>
+          </View>
+        </View>
+
+        <View style={styles.bottomRow}>
+          <Text style={styles.bottomMuted}>New here? </Text>
           <Link href="/(auth)/signup" asChild>
-            <Pressable style={styles.linkRow}>
-              <Caption variant="caption1" color={t.accent}>
-                New here? Create an account
-              </Caption>
+            <Pressable hitSlop={8}>
+              <Text style={styles.bottomLink}>Create an account</Text>
             </Pressable>
           </Link>
-        </Card>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    paddingHorizontal: spacing.xl,
-    gap: spacing.md,
+  root: {
+    flex: 1,
+    backgroundColor: AUTH_COLORS.bg,
   },
-  back: {
-    alignSelf: "flex-start",
-    marginBottom: spacing.sm,
+  scroll: {
+    flexGrow: 1,
+    paddingHorizontal: 22,
+    justifyContent: "space-between",
+  },
+  hero: {
+    alignItems: "center",
+    marginBottom: 24,
   },
   title: {
-    marginTop: spacing.sm,
+    marginTop: 18,
+    fontSize: 30,
+    fontWeight: "800",
+    color: AUTH_COLORS.ink,
+    letterSpacing: -0.6,
   },
-  sub: {
-    marginBottom: spacing.lg,
+  subtitle: {
+    marginTop: 6,
+    fontSize: 15,
+    color: AUTH_COLORS.muted,
+    fontWeight: "500",
   },
-  card: {
-    padding: spacing.xl,
-    borderRadius: radius.xl,
-    gap: spacing.xs,
+  form: {
+    gap: 14,
   },
-  label: {
+  forgotLink: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: AUTH_COLORS.violet,
+  },
+  errorRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+    marginTop: -4,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 13,
     fontWeight: "600",
+    color: AUTH_COLORS.error,
+    lineHeight: 18,
   },
-  labelSp: {
-    marginTop: spacing.md,
+  dividerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginVertical: 4,
   },
-  input: {
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: Platform.OS === "ios" ? spacing.md : spacing.sm,
-    marginTop: spacing.xs,
-    fontSize: 16,
+  dividerLine: {
+    flex: 1,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "#CBD5E1",
   },
-  primaryBtn: {
-    marginTop: spacing.lg,
-    paddingVertical: spacing.md,
-    borderRadius: radius.lg,
+  dividerText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: AUTH_COLORS.muted,
+  },
+  socialRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  googleBtn: {
+    flex: 1,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
-    minHeight: 48,
+    ...SPIRITUAL_CARD_SHADOW,
   },
-  linkRow: {
-    marginTop: spacing.lg,
+  googleBtnText: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: AUTH_COLORS.ink,
+  },
+  biometricBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
+    justifyContent: "center",
+    ...SPIRITUAL_CARD_SHADOW,
   },
-  forgotRow: {
-    alignSelf: "flex-end",
-    marginTop: spacing.xs,
-    marginBottom: spacing.xs,
+  bottomRow: {
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    marginTop: 32,
+  },
+  bottomMuted: {
+    fontSize: 14,
+    color: AUTH_COLORS.muted,
+    fontWeight: "500",
+  },
+  bottomLink: {
+    fontSize: 14,
+    color: AUTH_COLORS.violet,
+    fontWeight: "700",
   },
 });

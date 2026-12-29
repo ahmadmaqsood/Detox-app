@@ -10,6 +10,7 @@ import { DishFigure } from "@/components/health/figures/DishFigure";
 import { useLoopPhase } from "@/components/urge/figures/useLoopPhase";
 import { todayISO } from "@/lib/dateUtils";
 import { computeItemMacros, sumMealTotals, sumSlotItems } from "@/lib/health/calculations";
+import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { HEALTH_CHANNELS, rebuildHealthNotifications } from "@/lib/health/healthNotifications";
 import { getMealSlots, makeId, saveMealRecord } from "@/lib/health/healthStorage";
 import { HEALTH_COLORS } from "@/lib/health/healthTheme";
@@ -46,8 +47,10 @@ export default function MealAlarmScreen() {
     })();
   }, [params.slotId]);
 
-  const slotTotals = slot ? sumSlotItems(slot.items) : { kcal: 647, proteinG: 36 };
-  const displayTime = slot?.localTime ?? "14:00";
+  const slotTotals = slot ? sumSlotItems(slot.items) : { kcal: 0, proteinG: 0 };
+  const displayTime =
+    slot?.localTime ??
+    new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
   const handleAteThis = async () => {
     if (!slot) return;
@@ -94,7 +97,7 @@ export default function MealAlarmScreen() {
       updatedAt: nowIso,
     });
     void rebuildHealthNotifications();
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
     router.replace("/(drawer)/diet" as any);
   };
 
@@ -116,7 +119,7 @@ export default function MealAlarmScreen() {
           date: snoozeAt,
           channelId: Platform.OS === "android" ? HEALTH_CHANNELS.meals : undefined,
         },
-      }).catch(() => {});
+      }).catch(() => { });
     }
     setTimeout(() => router.back(), 950);
   };
@@ -209,7 +212,12 @@ export default function MealAlarmScreen() {
           </Svg>
 
           <View style={{ transform: [{ rotate: `${shakeDeg.toFixed(2)}deg` }] }}>
-            <DishFigure kind={slot?.dishVisual ?? "rice_daal"} size={146} darkBg animated />
+            <DishFigure
+              kind={slot?.dishVisual ?? resolveDishVisual(slot?.name, slot?.items)}
+              size={152}
+              darkBg
+              animated
+            />
           </View>
         </View>
 

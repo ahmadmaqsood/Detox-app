@@ -179,7 +179,7 @@ export const STARTER_FOODS: FoodItem[] = [
     unitGrams: 350,
     category: "dish",
     source: "local",
-    dishVisual: "rice_daal",
+    dishVisual: "biryani",
   },
   {
     id: "chicken_karahi",
@@ -291,7 +291,7 @@ export const STARTER_FOODS: FoodItem[] = [
     unitGrams: 180,
     category: "drink",
     source: "local",
-    dishVisual: "coffee",
+    dishVisual: "tea",
   },
   {
     id: "apple",
@@ -307,7 +307,87 @@ export const STARTER_FOODS: FoodItem[] = [
     unitGrams: 180,
     category: "fruit",
     source: "usda",
-    dishVisual: "banana",
+    dishVisual: "apple",
+  },
+  {
+    id: "orange",
+    nameEn: "Orange",
+    nameLocal: "Malta",
+    aliases: ["orange", "malta", "kino", "kinnow", "santra", "مالٹا"],
+    state: "raw",
+    kcal: 47,
+    protein: 0.9,
+    carbs: 11.8,
+    fat: 0.1,
+    unitName: "orange",
+    unitGrams: 140,
+    category: "fruit",
+    source: "usda",
+    dishVisual: "orange",
+  },
+  {
+    id: "strawberry",
+    nameEn: "Strawberries, fresh",
+    nameLocal: "Strawberry",
+    aliases: ["strawberry", "strawberries", "berries", "اسٹرابیری"],
+    state: "raw",
+    kcal: 32,
+    protein: 0.7,
+    carbs: 7.7,
+    fat: 0.3,
+    unitName: "cup",
+    unitGrams: 150,
+    category: "fruit",
+    source: "usda",
+    dishVisual: "strawberry",
+  },
+  {
+    id: "mango",
+    nameEn: "Mango, fresh",
+    nameLocal: "Aam",
+    aliases: ["mango", "mangoes", "aam", "آم"],
+    state: "raw",
+    kcal: 60,
+    protein: 0.8,
+    carbs: 15.0,
+    fat: 0.4,
+    unitName: "mango",
+    unitGrams: 200,
+    category: "fruit",
+    source: "usda",
+    dishVisual: "mango",
+  },
+  {
+    id: "chocolate_pudding",
+    nameEn: "Chocolate pudding",
+    nameLocal: "Pudding",
+    aliases: ["pudding", "chocolate pudding", "custard", "chocolate mousse", "پڈنگ"],
+    state: "cooked",
+    kcal: 142,
+    protein: 3.1,
+    carbs: 22.8,
+    fat: 4.5,
+    unitName: "cup",
+    unitGrams: 140,
+    category: "dish",
+    source: "usda",
+    dishVisual: "pudding",
+  },
+  {
+    id: "pasta_tomato",
+    nameEn: "Pasta with tomato sauce",
+    nameLocal: "Pasta",
+    aliases: ["pasta", "spaghetti", "macaroni", "penne", "noodles", "پاستا"],
+    state: "cooked",
+    kcal: 158,
+    protein: 5.8,
+    carbs: 26.5,
+    fat: 3.2,
+    unitName: "plate",
+    unitGrams: 250,
+    category: "dish",
+    source: "usda",
+    dishVisual: "pasta",
   },
   {
     id: "dates",
@@ -464,14 +544,24 @@ function similarityScore(query: string, target: string): number {
   if (!q || !t) return 0;
   if (t === q) return 100;
   if (t.startsWith(q)) return 85;
-  if (t.includes(q)) return 70;
-  if (q.includes(t) && t.length >= 3) return 60;
+  if (` ${t} `.includes(` ${q} `)) return 75;
+  if (q.length >= 3 && t.includes(q)) return 65;
+  // Require whole-word boundary when checking if target appears inside query
+  // (prevents "boiled broccoli" matching "oil" or "completely" matching "tel")
+  if (t.length >= 2 && ` ${q} `.includes(` ${t} `)) return 60;
 
   const qTokens = q.split(" ").filter(Boolean);
   const tTokens = t.split(" ").filter(Boolean);
   let hits = 0;
   for (const qt of qTokens) {
-    if (tTokens.some((tt) => tt.startsWith(qt) || tt.includes(qt) || qt.includes(tt))) {
+    if (
+      tTokens.some(
+        (tt) =>
+          tt === qt ||
+          (qt.length >= 3 && tt.startsWith(qt)) ||
+          (tt.length >= 4 && qt.startsWith(tt)),
+      )
+    ) {
       hits += 1;
     }
   }

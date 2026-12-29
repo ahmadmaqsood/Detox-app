@@ -7,28 +7,35 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useColorScheme } from "react-native";
 import Storage from "expo-sqlite/kv-store";
 
 export type ColorScheme = "light" | "dark";
+export type ThemePreference = "light" | "dark" | "auto";
 
 const STORAGE_KEY = "@detox_appearance";
 
 interface AppearanceContextValue {
   scheme: ColorScheme;
+  preference: ThemePreference;
   setScheme: (s: ColorScheme) => void;
+  setPreference: (p: ThemePreference) => void;
   toggleScheme: () => void;
   ready: boolean;
 }
 
 const AppearanceContext = createContext<AppearanceContextValue>({
-  scheme: "dark",
+  scheme: "light",
+  preference: "light",
   setScheme: () => {},
+  setPreference: () => {},
   toggleScheme: () => {},
   ready: false,
 });
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
-  const [scheme, setSchemeState] = useState<ColorScheme>("dark");
+  const systemScheme = useColorScheme();
+  const [preference, setPreferenceState] = useState<ThemePreference>("light");
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
@@ -36,8 +43,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     (async () => {
       try {
         const saved = await Storage.getItem(STORAGE_KEY);
-        if (!cancelled && (saved === "light" || saved === "dark")) {
-          setSchemeState(saved);
+        if (
+          !cancelled &&
+          (saved === "light" || saved === "dark" || saved === "auto")
+        ) {
+          setPreferenceState(saved);
         }
       } finally {
         if (!cancelled) setReady(true);
@@ -48,22 +58,34 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const setPreference = useCallback((p: ThemePreference) => {
+    setPreferenceState(p);
+    void Storage.setItem(STORAGE_KEY, p);
+  }, []);
+
   const setScheme = useCallback((s: ColorScheme) => {
-    setSchemeState(s);
+    setPreferenceState(s);
     void Storage.setItem(STORAGE_KEY, s);
   }, []);
 
   const toggleScheme = useCallback(() => {
-    setSchemeState((prev) => {
-      const next = prev === "dark" ? "light" : "dark";
+    setPreferenceState((prev) => {
+      const next: ThemePreference = prev === "dark" ? "light" : "dark";
       void Storage.setItem(STORAGE_KEY, next);
       return next;
     });
   }, []);
 
+  const scheme: ColorScheme =
+    preference === "auto"
+      ? systemScheme === "dark"
+        ? "dark"
+        : "light"
+      : preference;
+
   const value = useMemo(
-    () => ({ scheme, setScheme, toggleScheme, ready }),
-    [scheme, setScheme, toggleScheme, ready],
+    () => ({ scheme, preference, setScheme, setPreference, toggleScheme, ready }),
+    [scheme, preference, setScheme, setPreference, toggleScheme, ready],
   );
 
   return (

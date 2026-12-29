@@ -85,13 +85,29 @@ function RootLayoutNavInner() {
       try {
         const { getUserProfile } = await import("@/lib/firestoreDatabase");
         const { signOutUser } = await import("@/lib/firebase");
+        const { isLocalSessionStillValid } = await import(
+          "@/lib/auth/authService"
+        );
         const profile = await getUserProfile(user.uid);
         if (profile && (profile.isDeleted === true || profile.isActive === false)) {
           await signOutUser();
           router.replace("/login");
           return;
         }
+        const sessionValid = await isLocalSessionStillValid(
+          user.uid,
+          (profile as any)?.sessionVersion,
+        );
+        if (!sessionValid) {
+          await signOutUser();
+          router.replace("/login");
+          return;
+        }
         await syncOnboardingFromLocalToFirestore();
+        const { syncOnboardingAnswersToFirestore } = await import(
+          "@/lib/onboarding/onboardingStorage"
+        );
+        await syncOnboardingAnswersToFirestore().catch(() => {});
         await initDB();
       } catch (e: any) {
         const msg = String(e?.message ?? e ?? "");
@@ -380,6 +396,214 @@ function RootLayoutNavInner() {
                 />
                 <Stack.Screen
                   name="healthReminders"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenPrayerLog"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenSalah"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenQuran"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenTasbih"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenAdhkar"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenQibla"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenRamadan"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenSetup"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanPlan"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanHome"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanTracker"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanMeals"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanTaraweeh"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanLastTen"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanZakat"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanEid"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="editProfile"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="supportContact"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="places"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="settingsModules"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="settingsNotifications"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="settingsPrivacy"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="settingsExport"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="settingsStartOver"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="settingsDeleteAccount"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="settingsHelp"
                   options={{
                     headerShown: false,
                     animation: "ios_from_right",

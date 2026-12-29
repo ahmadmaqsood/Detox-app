@@ -26,22 +26,29 @@ export function resolveAuthNavigation(args: {
   const onOnboarding =
     path.startsWith("/onboarding") || segments.includes("onboarding");
 
+  const onAccountCreated =
+    path === "/account-created" || path.endsWith("/account-created");
+
   const onAuth =
     path === "/login" ||
     path === "/signup" ||
     path === "/forgot-password" ||
+    path === "/verify-code" ||
     path === "/reset-password" ||
+    path === "/password-changed" ||
+    onAccountCreated ||
     segments[0] === "(auth)" ||
     path.endsWith("/login") ||
     path.endsWith("/signup") ||
     path.endsWith("/forgot-password") ||
-    path.endsWith("/reset-password");
+    path.endsWith("/verify-code") ||
+    path.endsWith("/reset-password") ||
+    path.endsWith("/password-changed");
 
   // Onboarding is always accessible.
   if (onOnboarding) return { action: "allow" };
 
-  // Guest: allow login/signup first (finish onboarding → login must work even if
-  // onboarding was never persisted to Firestore / local).
+  // Guest: allow login/signup/reset screens.
   if (!user) {
     if (onAuth) return { action: "allow" };
     if (!onboardingDone) return { action: "replace", href: "/onboarding" };
@@ -49,6 +56,8 @@ export function resolveAuthNavigation(args: {
   }
 
   // ── Signed in
+  // Allow the "You're in" celebration screen right after sign-up until user taps "Start my first day"
+  if (onAccountCreated) return { action: "allow" };
   if (onAuth) return { action: "replace", href: TODAY };
   if (isRoot) {
     return { action: "replace", href: TODAY };

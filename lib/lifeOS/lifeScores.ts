@@ -1,3 +1,4 @@
+import { todayISO } from "../dateUtils";
 import { computeEnergyScore } from "../energyScore";
 import {
   getEntriesCompletionSummary,
@@ -9,10 +10,7 @@ import {
   getMetrics,
   getWeeklyStats,
 } from "../firestoreDatabase";
-
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+import { computeSpiritualAchievementMetrics } from "../spiritual/spiritualStorage";
 
 function clamp(n: number): number {
   return Math.max(0, Math.min(100, Math.round(n)));
@@ -38,6 +36,7 @@ export async function computeLifeScores(): Promise<LifeScores> {
     hardStreak,
     weekly,
     exerciseMin,
+    deenMetrics,
   ] = await Promise.all([
     getEntriesCompletionSummary(),
     getGlobalStreak(),
@@ -47,6 +46,7 @@ export async function computeLifeScores(): Promise<LifeScores> {
     getHardModeStreak(),
     getWeeklyStats(1),
     getExerciseMinutesForDate(day),
+    computeSpiritualAchievementMetrics(day).catch(() => null),
   ]);
 
   const rate = completion.rate / 100;
@@ -58,7 +58,8 @@ export async function computeLifeScores(): Promise<LifeScores> {
     spiritualRow && spiritualRow.total > 0
       ? spiritualRow.done / spiritualRow.total
       : 0;
-  const spiritual = spiritualRate * 70 + rate * 20 + Math.min(streak, 21);
+  const legacySpiritual = spiritualRate * 70 + rate * 20 + Math.min(streak, 21);
+  const spiritual = Math.max(legacySpiritual, deenMetrics?.todayScore0to100 ?? 0);
 
   const m = metrics;
   const energy = computeEnergyScore({

@@ -480,10 +480,36 @@ export async function savePasswordResetOtp(email: string, otp: string): Promise<
   });
 }
 
+export async function verifyPasswordResetOtpOnly(
+  email: string,
+  enteredOtp: string,
+): Promise<{ success: boolean; message: string }> {
+  const db = getFirestoreDb();
+  if (!db) throw new Error("Firestore unavailable.");
+  const sanitizedEmail = email.trim().toLowerCase();
+  const resetRef = doc(db, "password_resets", sanitizedEmail);
+  const snap = await getDoc(resetRef);
+  if (!snap.exists()) {
+    return { success: false, message: "No code found for this email. Request a new one." };
+  }
+  const data = snap.data() as PasswordResetEntry;
+  if (data.used) {
+    return { success: false, message: "This code has already been used. Request a new one." };
+  }
+  if (Date.now() > data.expiresAt) {
+    return { success: false, message: "This code has expired. Tap Send again for a fresh code." };
+  }
+  if (data.otp.trim() !== enteredOtp.trim()) {
+    return { success: false, message: "That code doesn't match. Check your email and try again." };
+  }
+  return { success: true, message: "Code verified." };
+}
+
 export async function verifyAndResetPassword(
   email: string,
   enteredOtp: string,
   newPassword: string,
+  options?: { logoutOtherDevices?: boolean },
 ): Promise<{ success: boolean; message: string }> {
   const db = getFirestoreDb();
   if (!db) throw new Error("Firestore unavailable.");
@@ -510,13 +536,17 @@ export async function verifyAndResetPassword(
     usedAt: serverTimestamp(),
   });
 
-  // Find user at root level and update password
+  // Find user at root level and update password + optional sessionVersion bump
   const usersQ = query(collection(db, "users"), where("email", "==", sanitizedEmail), limit(1));
   const userSnap = await getDocs(usersQ);
   if (!userSnap.empty) {
     const userDocRef = userSnap.docs[0].ref;
+    const prevVersion = Number((userSnap.docs[0].data() as any)?.sessionVersion ?? 1);
+    const nextVersion = options?.logoutOtherDevices ? prevVersion + 1 : prevVersion;
     await updateDoc(userDocRef, {
       password: newPassword,
+      sessionVersion: nextVersion,
+      passwordChangedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   }

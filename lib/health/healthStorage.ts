@@ -83,7 +83,7 @@ function syncDocBackground(subPath: string[], docId: string, data: Record<string
   if (!user || !db) return;
   try {
     const ref = doc(db, "users", user.uid, ...subPath, docId);
-    void setDoc(ref, JSON.parse(JSON.stringify(data)), { merge: true }).catch(() => {});
+    void setDoc(ref, JSON.parse(JSON.stringify(data)), { merge: true }).catch(() => { });
   } catch {
     // ignore offline errors
   }
@@ -162,7 +162,7 @@ export async function saveHealthProfile(profile: HealthProfile): Promise<DailyTa
     date: todayISO(),
     weightKg: updated.currentWeightKg,
     heightCm: updated.heightCm,
-  }).catch(() => {});
+  }).catch(() => { });
 
   return target;
 }
@@ -214,15 +214,20 @@ export async function saveCustomFood(food: FoodItem): Promise<void> {
   syncDocBackground(["custom_foods"], food.id, food);
 }
 
-// ─── Meal Slots (Editable daily template) ──────────────────────
+// ─── Meal Slots (Editable daily template — starts empty for brand-new users) ──
 
 export async function getMealSlots(): Promise<MealSlot[]> {
   const stored = await readJson<MealSlot[]>(KEYS.mealSlots, []);
-  if (stored.length > 0) {
-    return [...stored].sort((a, b) => a.localTime.localeCompare(b.localTime));
-  }
+  return [...stored].sort((a, b) => a.localTime.localeCompare(b.localTime));
+}
+
+/** Optional one-tap starter template — ONLY called if user explicitly taps "Load starter plan" */
+export async function seedStarterMealSlots(): Promise<MealSlot[]> {
   const defaults = buildDefaultMealSlots();
   await writeJson(KEYS.mealSlots, defaults);
+  for (const slot of defaults) {
+    syncDocBackground(["meal_slots"], slot.id, slot);
+  }
   return defaults;
 }
 
@@ -297,7 +302,7 @@ export async function addWaterLog(ml: number, date = todayISO()): Promise<WaterL
   syncDocBackground(["water_logs"], entry.id, entry);
 
   const dayMl = next.filter((w) => w.localDate === date).reduce((s, w) => s + w.ml, 0);
-  void saveMetrics({ date, waterGlasses: Math.round(dayMl / 250) }).catch(() => {});
+  void saveMetrics({ date, waterGlasses: Math.round(dayMl / 250) }).catch(() => { });
   return entry;
 }
 
@@ -311,7 +316,7 @@ export async function deleteWaterLog(id: string): Promise<void> {
       .filter((w) => w.localDate === target.localDate)
       .reduce((s, w) => s + w.ml, 0);
     void saveMetrics({ date: target.localDate, waterGlasses: Math.round(dayMl / 250) }).catch(
-      () => {},
+      () => { },
     );
   }
 }
@@ -340,7 +345,7 @@ export async function saveStepDay(stepDay: StepDay): Promise<void> {
   map[stepDay.localDate] = { ...stepDay, updatedAt: new Date().toISOString() };
   await writeJson(KEYS.stepDays, map);
   syncDocBackground(["step_days"], stepDay.localDate, map[stepDay.localDate]);
-  void saveMetrics({ date: stepDay.localDate, steps: stepDay.steps }).catch(() => {});
+  void saveMetrics({ date: stepDay.localDate, steps: stepDay.steps }).catch(() => { });
 }
 
 // ─── Workouts ──────────────────────────────────────────────────
@@ -358,7 +363,7 @@ export async function saveWorkoutRecord(workout: WorkoutRecord): Promise<Workout
   const dayMin = next
     .filter((w) => w.localDate === workout.localDate)
     .reduce((s, w) => s + w.minutes, 0);
-  void saveMetrics({ date: workout.localDate, workoutMinutes: dayMin }).catch(() => {});
+  void saveMetrics({ date: workout.localDate, workoutMinutes: dayMin }).catch(() => { });
   return workout;
 }
 
@@ -410,7 +415,7 @@ export async function finishSleepLog(
   await writeJson(KEYS.sleepLogs, next);
   syncDocBackground(["sleep_logs"], updated.id, updated);
   if (durationMin > 0) {
-    void saveMetrics({ date: wakeDate, sleepMinutes: durationMin }).catch(() => {});
+    void saveMetrics({ date: wakeDate, sleepMinutes: durationMin }).catch(() => { });
   }
   return updated;
 }
@@ -421,7 +426,7 @@ export async function saveSleepLog(entry: SleepLog): Promise<SleepLog> {
   await writeJson(KEYS.sleepLogs, next);
   syncDocBackground(["sleep_logs"], entry.id, entry);
   if (entry.wakeDate && entry.durationMin > 0) {
-    void saveMetrics({ date: entry.wakeDate, sleepMinutes: entry.durationMin }).catch(() => {});
+    void saveMetrics({ date: entry.wakeDate, sleepMinutes: entry.durationMin }).catch(() => { });
   }
   return entry;
 }
@@ -455,7 +460,7 @@ export async function saveWeightLog(kg: number, date = todayISO()): Promise<Weig
     await writeJson(KEYS.profile, updatedProfile);
     syncDocBackground(["health_profile"], "state", updatedProfile);
   }
-  void saveMetrics({ date, weightKg: rounded }).catch(() => {});
+  void saveMetrics({ date, weightKg: rounded }).catch(() => { });
   return entry;
 }
 
@@ -479,7 +484,7 @@ export async function saveEnergyCheck(level: EnergyCheckLevel, date = todayISO()
   syncDocBackground(["energy_checks"], entry.id, entry);
 
   const mapped = level === "full" ? "high" : level === "okay" ? "medium" : "low";
-  void saveMetrics({ date, energyRating: mapped }).catch(() => {});
+  void saveMetrics({ date, energyRating: mapped }).catch(() => { });
 }
 
 // ─── Reminders & Reports & AI Logs ─────────────────────────────

@@ -41,18 +41,18 @@ export async function sendOtpEmail(
           "api-key": BREVO_API_KEY,
         },
         body: JSON.stringify({
-          sender: { name: "Detox App Security", email: "support@detoxapp.com" },
+          sender: { name: "Account Security", email: "support@detoxapp.com" },
           to: [{ email: sanitizedEmail, name: displayName }],
-          subject: `Your Detox App Verification Code: ${otp}`,
+          subject: "Your code",
           htmlContent: `
-            <div style="font-family: Arial, sans-serif; padding: 24px; background-color: #0b0f19; color: #ffffff;">
-              <h2 style="color: #4ADE80;">Detox App Password Reset</h2>
+            <div style="font-family: Arial, sans-serif; padding: 24px; background-color: #F1F3F8; color: #0F172A;">
+              <h2 style="color: #4F3FF0; margin-top: 0;">Your code</h2>
               <p>Hi ${displayName},</p>
-              <p>You requested to reset your password. Use the 6-digit verification code below to complete your password reset:</p>
-              <div style="background-color: #1a2234; padding: 16px; border-radius: 8px; text-align: center; margin: 24px 0;">
-                <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #4ADE80;">${otp}</span>
+              <p>Use this 6-digit code to continue:</p>
+              <div style="background-color: #FFFFFF; padding: 16px; border-radius: 14px; text-align: center; margin: 20px 0; border: 1px solid #E2E8F0;">
+                <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #0F172A;">${otp}</span>
               </div>
-              <p style="color: #94a3b8; font-size: 14px;">This code expires in 10 minutes. If you did not request this, you can safely ignore this email.</p>
+              <p style="color: #64748B; font-size: 13px;">This code expires in 10 minutes. If you did not ask for it, you can ignore this email.</p>
             </div>
           `,
         }),
@@ -76,10 +76,10 @@ export async function sendOtpEmail(
           Authorization: `Bearer ${RESEND_API_KEY}`,
         },
         body: JSON.stringify({
-          from: "Detox App <onboarding@resend.dev>",
+          from: "Account Security <onboarding@resend.dev>",
           to: [sanitizedEmail],
-          subject: `Your Detox App Verification Code: ${otp}`,
-          html: `<p>Hi ${displayName}, your Detox App password reset code is: <strong>${otp}</strong> (valid for 10 minutes).</p>`,
+          subject: "Your code",
+          html: `<p>Hi ${displayName}, your 6-digit code is: <strong>${otp}</strong> (valid for 10 minutes).</p>`,
         }),
       });
 

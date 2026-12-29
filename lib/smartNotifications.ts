@@ -200,6 +200,10 @@ export async function rescheduleSmartNotifications(): Promise<void> {
     // Re-build Diet & Fitness one-off notifications so cancelAll never wipes them
     const { rebuildHealthNotifications } = await import("@/lib/health/healthNotifications");
     await rebuildHealthNotifications().catch(() => {});
+
+    // Re-build Deen & Prayer reminders cleanly alongside Detox, Urge & Health
+    const { rebuildSpiritualNotifications } = await import("@/lib/spiritual/spiritualNotifications");
+    await rebuildSpiritualNotifications().catch(() => {});
   } catch (err) {
     console.warn("rescheduleSmartNotifications failed:", err);
   }

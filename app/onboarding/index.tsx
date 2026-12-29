@@ -1,590 +1,526 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+/**
+ * Complete 12-Step Onboarding Flow:
+ * 1. Welcome ("Take back control")
+ * 2. Story 1 · 2:07 AM ("One more video?")
+ * 3. Story 2 · 15 min later ("Every urge passes")
+ * 4. Story 3 · 5:54 AM ("A new kind of morning")
+ * 5. Story 4 · 1:00 PM ("One app for all of it")
+ * 6. Story 5 · Day 30 ("This is you, in control")
+ * 7–11. Five Personalization Questions (Goals, Day, Head Clearers, Hard Time, Place + Muslim Mode)
+ * 12. First Day Ready ("Your first day is ready" → saves to User Profile DB & routes forward)
+ */
+
+import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import { useRouter } from "expo-router";
+import React, { useMemo, useState } from "react";
 import {
-  Dimensions,
-  FlatList,
-  NativeScrollEvent,
-  NativeSyntheticEvent,
   Pressable,
+  StatusBar,
   StyleSheet,
+  Text,
   View,
-  ViewToken,
-} from 'react-native';
-import Animated, {
-  Easing,
-  FadeIn,
-  FadeInDown,
-  FadeOut,
-  SlideInRight,
-  SlideOutLeft,
-  useAnimatedStyle,
-  useSharedValue,
-  withDelay,
-  withRepeat,
-  withSequence,
-  withSpring,
-  withTiming,
-  interpolateColor,
-  interpolate,
-  Extrapolation,
-  type SharedValue,
-} from 'react-native-reanimated';
-import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useAppTheme } from '@/theme';
-import { spacing, radius } from '@/theme/spacing';
-import { typography } from '@/theme/typography';
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { FirstDayReadyView } from "@/components/onboarding/FirstDayReadyView";
+import { OnboardingQuestions } from "@/components/onboarding/OnboardingQuestions";
+import {
+  Story1NightScene,
+  Story2WaveScene,
+  Story3MorningScene,
+  Story4HelpersScene,
+  Story5Day30Scene,
+  WelcomeDawnScene,
+} from "@/components/onboarding/OnboardingScenes";
+import { saveOnboardingPlanAndFinish } from "@/lib/onboarding/onboardingStorage";
+import { buildFirstDayPlan } from "@/lib/onboarding/planBuilder";
+import type { OnboardingAnswers } from "@/lib/onboarding/types";
+import { SPIRITUAL_COLORS } from "@/lib/spiritual/spiritualTheme";
 import { useAuth } from "@/store/AuthContext";
+import { useMode } from "@/store/ModeContext";
 
-const { width: SCREEN_W } = Dimensions.get('window');
+type StepId =
+  | "welcome"
+  | "story_1"
+  | "story_2"
+  | "story_3"
+  | "story_4"
+  | "story_5"
+  | "q1"
+  | "q2"
+  | "q3"
+  | "q4"
+  | "q5"
+  | "ready";
 
-interface Slide {
-  id: string;
-  emoji: string;
-  title: string;
-  subtitle: string;
-  accentColor: string;
-}
-
-const slides: Slide[] = [
+const STORY_META: Record<
+  "story_1" | "story_2" | "story_3" | "story_4" | "story_5",
   {
-    id: '1',
-    emoji: '🛡️',
-    title: 'Take Control\nof Your Life',
-    subtitle:
-      'Break free from harmful habits and reclaim your focus, energy, and peace of mind.',
-    accentColor: '#4ADE80',
+    index: number;
+    timeLabel: string;
+    title: string;
+    body: string;
+    cta: string;
+    lightHeader: boolean;
+    sceneBg: string;
+  }
+> = {
+  story_1: {
+    index: 1,
+    timeLabel: "2:07 AM",
+    title: "One more video?",
+    body: "You meant to sleep hours ago. Then one more video. Then an urge. Many of us know this night.",
+    cta: "Next",
+    lightHeader: true,
+    sceneBg: "#131738",
   },
-  {
-    id: '2',
-    emoji: '🔍',
-    title: 'Understand\nYour Triggers',
-    subtitle:
-      'Track patterns, identify what pulls you in, and build awareness to stay one step ahead.',
-    accentColor: '#F59E0B',
+  story_2: {
+    index: 2,
+    timeLabel: "15 min later",
+    title: "Every urge passes",
+    body: 'It rises like a wave, then it falls. Press "I feel an urge" and we stay with you until it does.',
+    cta: "Next",
+    lightHeader: true,
+    sceneBg: "#1B2358",
   },
-  {
-    id: '3',
-    emoji: '🔥',
-    title: 'Stay\nConsistent',
-    subtitle:
-      'Build streaks, take on challenges, and watch yourself grow stronger every single day.',
-    accentColor: '#818CF8',
+  story_3: {
+    index: 3,
+    timeLabel: "5:54 AM",
+    title: "A new kind of morning",
+    body: "Small habits fill the space the phone took. Do one, tick it, and feel the day change.",
+    cta: "Next",
+    lightHeader: true,
+    sceneBg: "#5B3B8C",
   },
-  {
-    id: "4",
-    emoji: "🌙",
-    title: "Sleep before 11",
-    subtitle:
-      "Early sleep protects your mind and energy. Build a clean night routine and wake up strong.",
-    accentColor: "#60A5FA",
+  story_4: {
+    index: 4,
+    timeLabel: "1:00 PM",
+    title: "One app for all of it",
+    body: "Six helpers in one place. Tap one to see what it does. Turn off any you don't need.",
+    cta: "Next",
+    lightHeader: false,
+    sceneBg: "#DFDAFC",
   },
-  {
-    id: "5",
-    emoji: "📈",
-    title: "Track your streak",
-    subtitle:
-      "Small wins every day become your identity. Don’t break the chain — even 1% progress counts.",
-    accentColor: "#34D399",
+  story_5: {
+    index: 5,
+    timeLabel: "Day 30",
+    title: "This is you, in control",
+    body: "Slipped one day? You don't lose everything. Your best streak stays, and you carry on.",
+    cta: "Make it mine",
+    lightHeader: false,
+    sceneBg: "#AED9FA",
   },
-  {
-    id: "6",
-    emoji: "🧱",
-    title: "Actions > plans",
-    subtitle:
-      "You don’t need motivation. You need actions. Open the app, do the habits, close the app.",
-    accentColor: "#F59E0B",
-  },
-  {
-    id: "7",
-    emoji: "🕌",
-    title: "Prayer in masjid",
-    subtitle:
-      "Make it non‑negotiable. Structure your day around prayer — it protects you from slips.",
-    accentColor: "#A78BFA",
-  },
-  {
-    id: "8",
-    emoji: "🚶",
-    title: "More movement = freedom",
-    subtitle:
-      "Movement clears urges. Walk, breathe, and reset your nervous system — you become free again.",
-    accentColor: "#4ADE80",
-  },
-];
+};
 
-const PARTICLES = [
-  { x: -60, y: -80, size: 6, delay: 0 },
-  { x: 70, y: -60, size: 4, delay: 200 },
-  { x: -50, y: 50, size: 5, delay: 400 },
-  { x: 80, y: 40, size: 3, delay: 600 },
-  { x: -30, y: -40, size: 4, delay: 300 },
-  { x: 40, y: 70, size: 5, delay: 500 },
-];
+const MINT = "#7CF2C8";
+const MINT_INK = "#06261B";
 
-function FloatingParticle({
-  x,
-  y,
-  size,
-  delay,
-  color,
-}: {
-  x: number;
-  y: number;
-  size: number;
-  delay: number;
-  color: string;
-}) {
-  const translateY = useSharedValue(0);
-  const opacity = useSharedValue(0);
-
-  useEffect(() => {
-    opacity.value = withDelay(delay, withTiming(0.4, { duration: 800 }));
-    translateY.value = withDelay(
-      delay,
-      withRepeat(
-        withSequence(
-          withTiming(-12, { duration: 2000 + delay, easing: Easing.inOut(Easing.ease) }),
-          withTiming(12, { duration: 2000 + delay, easing: Easing.inOut(Easing.ease) })
-        ),
-        -1,
-        true
-      )
-    );
-  }, []);
-
-  const style = useAnimatedStyle(() => ({
-    transform: [{ translateY: translateY.value }],
-    opacity: opacity.value,
-  }));
-
-  return (
-    <Animated.View
-      style={[
-        {
-          position: 'absolute',
-          left: '50%',
-          top: '50%',
-          marginLeft: x,
-          marginTop: y,
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          backgroundColor: color,
-        },
-        style,
-      ]}
-    />
-  );
-}
-
-function SlideItem({
-  item,
-  index,
-  scrollX,
-}: {
-  item: Slide;
-  index: number;
-  scrollX: SharedValue<number>;
-}) {
-  const t = useAppTheme();
-
-  const animStyle = useAnimatedStyle(() => {
-    const inputRange = [
-      (index - 1) * SCREEN_W,
-      index * SCREEN_W,
-      (index + 1) * SCREEN_W,
-    ];
-
-    const scale = interpolate(
-      scrollX.value,
-      inputRange,
-      [0.6, 1, 0.6],
-      Extrapolation.CLAMP
-    );
-    const opacity = interpolate(
-      scrollX.value,
-      inputRange,
-      [0, 1, 0],
-      Extrapolation.CLAMP
-    );
-    const translateY = interpolate(
-      scrollX.value,
-      inputRange,
-      [40, 0, 40],
-      Extrapolation.CLAMP
-    );
-
-    return {
-      transform: [{ scale }, { translateY }],
-      opacity,
-    };
-  });
-
-  const ringStyle = useAnimatedStyle(() => {
-    const inputRange = [
-      (index - 1) * SCREEN_W,
-      index * SCREEN_W,
-      (index + 1) * SCREEN_W,
-    ];
-    const ringScale = interpolate(
-      scrollX.value,
-      inputRange,
-      [0.3, 1, 0.3],
-      Extrapolation.CLAMP
-    );
-    const ringOpacity = interpolate(
-      scrollX.value,
-      inputRange,
-      [0, 0.15, 0],
-      Extrapolation.CLAMP
-    );
-    return {
-      transform: [{ scale: ringScale }],
-      opacity: ringOpacity,
-      backgroundColor: item.accentColor,
-    };
-  });
-
-  const ring2Style = useAnimatedStyle(() => {
-    const inputRange = [
-      (index - 1) * SCREEN_W,
-      index * SCREEN_W,
-      (index + 1) * SCREEN_W,
-    ];
-    const s = interpolate(scrollX.value, inputRange, [0.1, 1.35, 0.1], Extrapolation.CLAMP);
-    const o = interpolate(scrollX.value, inputRange, [0, 0.08, 0], Extrapolation.CLAMP);
-    return { transform: [{ scale: s }], opacity: o, backgroundColor: item.accentColor };
-  });
-
-  const titleStyle = useAnimatedStyle(() => {
-    const inputRange = [
-      (index - 1) * SCREEN_W,
-      index * SCREEN_W,
-      (index + 1) * SCREEN_W,
-    ];
-    const tY = interpolate(scrollX.value, inputRange, [20, 0, -20], Extrapolation.CLAMP);
-    return { transform: [{ translateY: tY }] };
-  });
-
-  const subtitleStyle = useAnimatedStyle(() => {
-    const inputRange = [
-      (index - 1) * SCREEN_W,
-      index * SCREEN_W,
-      (index + 1) * SCREEN_W,
-    ];
-    const tY = interpolate(scrollX.value, inputRange, [30, 0, -30], Extrapolation.CLAMP);
-    const o = interpolate(scrollX.value, inputRange, [0, 1, 0], Extrapolation.CLAMP);
-    return { transform: [{ translateY: tY }], opacity: o };
-  });
-
-  return (
-    <View style={[styles.slide, { width: SCREEN_W }]}>
-      <Animated.View style={[styles.slideContent, animStyle]}>
-        <View style={styles.iconWrapper}>
-          <Animated.View style={[styles.iconRing, ringStyle]} />
-          <Animated.View style={[styles.iconRing, ring2Style]} />
-          {PARTICLES.map((p, i) => (
-            <FloatingParticle key={i} {...p} color={item.accentColor} />
-          ))}
-          <View
-            style={[
-              styles.iconCircle,
-              { backgroundColor: item.accentColor + '22' },
-            ]}
-          >
-            <Animated.Text style={styles.emoji}>{item.emoji}</Animated.Text>
-          </View>
-        </View>
-
-        <Animated.Text style={[styles.title, { color: t.textPrimary }, titleStyle]}>
-          {item.title}
-        </Animated.Text>
-        <Animated.Text style={[styles.subtitle, { color: t.textSecondary }, subtitleStyle]}>
-          {item.subtitle}
-        </Animated.Text>
-      </Animated.View>
-    </View>
-  );
-}
-
-function Dot({
-  index,
-  scrollX,
-  color,
-}: {
-  index: number;
-  scrollX: SharedValue<number>;
-  color: string;
-}) {
-  const t = useAppTheme();
-
-  const dotStyle = useAnimatedStyle(() => {
-    const inputRange = [
-      (index - 1) * SCREEN_W,
-      index * SCREEN_W,
-      (index + 1) * SCREEN_W,
-    ];
-    const width = interpolate(
-      scrollX.value,
-      inputRange,
-      [8, 28, 8],
-      Extrapolation.CLAMP
-    );
-    const opacity = interpolate(
-      scrollX.value,
-      inputRange,
-      [0.3, 1, 0.3],
-      Extrapolation.CLAMP
-    );
-    const bgColor = interpolateColor(
-      scrollX.value,
-      inputRange,
-      [t.textMuted, color, t.textMuted]
-    );
-
-    return { width, opacity, backgroundColor: bgColor };
-  });
-
-  return <Animated.View style={[styles.dot, dotStyle]} />;
-}
+const INITIAL_ANSWERS: OnboardingAnswers = {
+  goals: ["less_phone", "sleep_on_time"],
+  dailyRole: "student",
+  headClearers: ["gym", "sport"],
+  favoriteSport: "cricket",
+  hardTime: "after_midnight",
+  primaryPlace: "hostel",
+  muslimMode: true,
+  completedAt: "",
+};
 
 export default function OnboardingScreen() {
-  const t = useAppTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
-  const flatListRef = useRef<FlatList>(null);
+  const { setMode } = useMode();
 
-  const scrollX = useSharedValue(0);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const buttonScale = useSharedValue(1);
+  const [step, setStep] = useState<StepId>("welcome");
+  const [answers, setAnswers] = useState<OnboardingAnswers>(INITIAL_ANSWERS);
+  const [saving, setSaving] = useState(false);
 
-  const isLast = activeIndex === slides.length - 1;
+  const builtPlan = useMemo(() => buildFirstDayPlan(answers), [answers]);
 
-  const onScroll = useCallback(
-    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      scrollX.value = e.nativeEvent.contentOffset.x;
-    },
-    []
-  );
+  const patchAnswers = (patch: Partial<OnboardingAnswers>) => {
+    setAnswers((prev) => ({ ...prev, ...patch }));
+  };
 
-  const onViewableItemsChanged = useRef(
-    ({ viewableItems }: { viewableItems: ViewToken[] }) => {
-      if (viewableItems.length > 0 && viewableItems[0].index != null) {
-        setActiveIndex(viewableItems[0].index);
-      }
-    }
-  ).current;
+  const hapticLight = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  };
 
-  const viewabilityConfig = useRef({ viewAreaCoveragePercentThreshold: 50 }).current;
-
-  const finishOnboarding = async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+  const handleSavePlan = async () => {
+    if (saving) return;
+    setSaving(true);
     try {
-      const { setLocalOnboardingComplete } = await import("@/lib/onboardingLocal");
-      await setLocalOnboardingComplete();
-    } catch {
-      // ignore
-    }
-    router.replace(user ? "/(drawer)/(tabs)/today" : "/(auth)/login");
-  };
-
-  const goNext = async () => {
-    if (isLast) {
-      await finishOnboarding();
-    } else {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      flatListRef.current?.scrollToIndex({
-        index: activeIndex + 1,
-        animated: true,
-      });
+      const finalized: OnboardingAnswers = {
+        ...answers,
+        completedAt: new Date().toISOString(),
+      };
+      await saveOnboardingPlanAndFinish(finalized, setMode);
+      if (user) {
+        router.replace("/(drawer)/(tabs)/today" as any);
+      } else {
+        router.replace("/(auth)/signup" as any);
+      }
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleSkip = async () => {
-    await finishOnboarding();
-  };
-
-  useEffect(() => {
-    if (isLast) {
-      buttonScale.value = withRepeat(
-        withSequence(
-          withTiming(1.03, { duration: 800, easing: Easing.inOut(Easing.ease) }),
-          withTiming(1, { duration: 800, easing: Easing.inOut(Easing.ease) })
-        ),
-        -1,
-        true
-      );
-    } else {
-      buttonScale.value = withSpring(1, { damping: 15, stiffness: 200 });
-    }
-  }, [isLast]);
-
-  const buttonAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: buttonScale.value }],
-  }));
-
-  const buttonBgStyle = useAnimatedStyle(() => {
-    const color = interpolateColor(
-      scrollX.value,
-      slides.map((_, i) => i * SCREEN_W),
-      slides.map((s) => s.accentColor)
-    );
-    return { backgroundColor: color };
-  });
-
-  return (
-    <View style={[styles.container, { backgroundColor: t.background }]}>
-      <FlatList
-        ref={flatListRef}
-        data={slides}
-        keyExtractor={(item) => item.id}
-        horizontal
-        pagingEnabled
-        bounces={false}
-        showsHorizontalScrollIndicator={false}
-        onScroll={onScroll}
-        scrollEventThrottle={16}
-        onViewableItemsChanged={onViewableItemsChanged}
-        viewabilityConfig={viewabilityConfig}
-        renderItem={({ item, index }) => (
-          <SlideItem item={item} index={index} scrollX={scrollX} />
-        )}
-      />
-
-      <View style={[styles.footer, { paddingBottom: insets.bottom + spacing.xl }]}>
-        <View style={styles.dots}>
-          {slides.map((slide, i) => (
-            <Dot
-              key={slide.id}
-              index={i}
-              scrollX={scrollX}
-              color={slide.accentColor}
-            />
-          ))}
+  // ── 1. Welcome Screen ──
+  if (step === "welcome") {
+    return (
+      <View style={styles.root}>
+        <StatusBar barStyle="light-content" />
+        <View style={styles.welcomeSceneWrap}>
+          <WelcomeDawnScene />
         </View>
 
-        <Animated.View style={[buttonAnimStyle, styles.buttonWrapper]}>
-          <Pressable
-            onPressIn={() => {
-              buttonScale.value = withSpring(0.95, { damping: 15, stiffness: 400 });
-            }}
-            onPressOut={() => {
-              buttonScale.value = withSpring(1, { damping: 15, stiffness: 400 });
-            }}
-            onPress={goNext}
-          >
-            <Animated.View style={[styles.button, buttonBgStyle]}>
-              <Animated.Text
-                key={isLast ? 'start' : 'next'}
-                entering={FadeIn.duration(200)}
-                exiting={FadeOut.duration(100)}
-                style={[styles.buttonText, { color: t.textInverse }]}
-              >
-                {isLast ? 'Start Journey' : 'Next'}
-              </Animated.Text>
-            </Animated.View>
-          </Pressable>
-        </Animated.View>
+        <View
+          style={[
+            styles.welcomeSheet,
+            { paddingBottom: Math.max(insets.bottom, 16) + 12 },
+          ]}
+        >
+          <View style={styles.welcomeTextBlock}>
+            <Text style={styles.welcomeTitle}>Take back control</Text>
+            <Text style={styles.welcomeSub}>
+              Beat the urge. Build good habits.{"\n"}One small day at a time.
+            </Text>
+          </View>
 
-        <Pressable onPress={handleSkip} style={styles.skipRow} hitSlop={12}>
-          {!isLast && (
-            <Animated.Text
-              entering={FadeIn}
-              exiting={FadeOut}
-              style={[styles.skipText, { color: t.textMuted }]}
+          <View style={styles.welcomeActions}>
+            <Pressable
+              onPress={() => {
+                hapticLight();
+                setStep("story_1");
+              }}
+              style={({ pressed }) => [
+                styles.mintBtn,
+                pressed && { opacity: 0.9, transform: [{ scale: 0.99 }] },
+              ]}
             >
-              Skip
-            </Animated.Text>
-          )}
-        </Pressable>
+              <Text style={styles.mintBtnText}>Show me how</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                hapticLight();
+                router.replace("/login" as any);
+              }}
+              style={styles.alreadyBtn}
+              hitSlop={8}
+            >
+              <Text style={styles.alreadyBtnText}>
+                I already have an account
+              </Text>
+            </Pressable>
+          </View>
+        </View>
       </View>
-    </View>
+    );
+  }
+
+  // ── 2–6. Story Screens 1..5 ──
+  if (step.startsWith("story_")) {
+    const storyKey = step as keyof typeof STORY_META;
+    const meta = STORY_META[storyKey];
+
+    const goBack = () => {
+      hapticLight();
+      if (storyKey === "story_1") setStep("welcome");
+      else if (storyKey === "story_2") setStep("story_1");
+      else if (storyKey === "story_3") setStep("story_2");
+      else if (storyKey === "story_4") setStep("story_3");
+      else setStep("story_4");
+    };
+
+    const goNext = () => {
+      hapticLight();
+      if (storyKey === "story_1") setStep("story_2");
+      else if (storyKey === "story_2") setStep("story_3");
+      else if (storyKey === "story_3") setStep("story_4");
+      else if (storyKey === "story_4") setStep("story_5");
+      else setStep("q1");
+    };
+
+    return (
+      <View style={[styles.root, { backgroundColor: meta.sceneBg }]}>
+        <StatusBar
+          barStyle={meta.lightHeader ? "light-content" : "dark-content"}
+        />
+
+        {/* Top story artwork with overlaid 5-segment progress + timestamp + Skip */}
+        <View style={styles.storyHeroWrap}>
+          {storyKey === "story_1" ? <Story1NightScene /> : null}
+          {storyKey === "story_2" ? <Story2WaveScene /> : null}
+          {storyKey === "story_3" ? <Story3MorningScene /> : null}
+          {storyKey === "story_4" ? <Story4HelpersScene /> : null}
+          {storyKey === "story_5" ? <Story5Day30Scene /> : null}
+
+          <View
+            style={[
+              styles.storyOverlayHeader,
+              { paddingTop: Math.max(insets.top, 12) + 8 },
+            ]}
+          >
+            <View style={styles.storyProgressRow}>
+              {[1, 2, 3, 4, 5].map((idx) => (
+                <View
+                  key={idx}
+                  style={[
+                    styles.storyProgressSeg,
+                    {
+                      backgroundColor:
+                        idx <= meta.index
+                          ? meta.lightHeader
+                            ? "#FFFFFF"
+                            : "#0F172A"
+                          : meta.lightHeader
+                            ? "rgba(255,255,255,0.3)"
+                            : "rgba(15,23,42,0.18)",
+                    },
+                  ]}
+                />
+              ))}
+            </View>
+
+            <View style={styles.storyTopRow}>
+              <Text
+                style={[
+                  styles.storyTimeLabel,
+                  { color: meta.lightHeader ? "#FFFFFF" : "#0F172A" },
+                ]}
+              >
+                {meta.timeLabel}
+              </Text>
+              <Pressable
+                onPress={() => {
+                  hapticLight();
+                  setStep("q1");
+                }}
+                hitSlop={10}
+              >
+                <Text
+                  style={[
+                    styles.skipLabel,
+                    { color: meta.lightHeader ? "#E2E8F0" : "#1E293B" },
+                  ]}
+                >
+                  Skip
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+
+        {/* Bottom story card */}
+        <View
+          style={[
+            styles.storyBottomSheet,
+            { paddingBottom: Math.max(insets.bottom, 16) + 10 },
+          ]}
+        >
+          <View>
+            <Text style={styles.storyTitle}>{meta.title}</Text>
+            <Text style={styles.storyBody}>{meta.body}</Text>
+          </View>
+
+          <View style={styles.storyFooterRow}>
+            <Pressable onPress={goBack} style={styles.storyBackCircle} hitSlop={8}>
+              <Ionicons name="chevron-back" size={20} color="#0F172A" />
+            </Pressable>
+
+            <Pressable
+              onPress={goNext}
+              style={({ pressed }) => [
+                styles.storyNextBtn,
+                pressed && { opacity: 0.9, transform: [{ scale: 0.99 }] },
+              ]}
+            >
+              <Text style={styles.mintBtnText}>{meta.cta}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  // ── 7–11. Five Personalization Questions ──
+  if (step.startsWith("q")) {
+    const qNum = Number(step.slice(1)) as 1 | 2 | 3 | 4 | 5;
+    return (
+      <>
+        <StatusBar barStyle="dark-content" />
+        <OnboardingQuestions
+          questionIndex={qNum}
+          answers={answers}
+          onChange={patchAnswers}
+          onBack={() => {
+            if (qNum === 1) setStep("story_5");
+            else setStep(`q${qNum - 1}` as StepId);
+          }}
+          onNext={() => {
+            if (qNum === 5) setStep("ready");
+            else setStep(`q${qNum + 1}` as StepId);
+          }}
+          topInset={insets.top}
+          bottomInset={insets.bottom}
+        />
+      </>
+    );
+  }
+
+  // ── 12. First Day Ready ──
+  return (
+    <>
+      <StatusBar barStyle="light-content" />
+      <FirstDayReadyView
+        plan={builtPlan}
+        saving={saving}
+        onBack={() => setStep("q5")}
+        onSave={handleSavePlan}
+        topInset={insets.top}
+        bottomInset={insets.bottom}
+      />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  root: {
     flex: 1,
+    backgroundColor: SPIRITUAL_COLORS.lightBg,
   },
-  slide: {
+  welcomeSceneWrap: {
+    flex: 1.38,
+    width: "100%",
+    overflow: "hidden",
+  },
+  welcomeSheet: {
+    flex: 0.92,
+    backgroundColor: SPIRITUAL_COLORS.lightBg,
+    paddingHorizontal: 24,
+    paddingTop: 12,
+    justifyContent: "space-between",
+  },
+  welcomeTextBlock: {
+    alignItems: "center",
+  },
+  welcomeTitle: {
+    fontSize: 32,
+    fontWeight: "800",
+    color: "#0F172A",
+    letterSpacing: -0.7,
+    textAlign: "center",
+  },
+  welcomeSub: {
+    marginTop: 10,
+    fontSize: 15.5,
+    lineHeight: 23,
+    color: "#475569",
+    textAlign: "center",
+    fontWeight: "500",
+  },
+  welcomeActions: {
+    gap: 14,
+  },
+  mintBtn: {
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: MINT,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  mintBtnText: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: MINT_INK,
+  },
+  alreadyBtn: {
+    paddingVertical: 6,
+    alignItems: "center",
+  },
+  alreadyBtnText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#0F172A",
+  },
+  storyHeroWrap: {
+    flex: 1.35,
+    width: "100%",
+    position: "relative",
+    overflow: "hidden",
+  },
+  storyOverlayHeader: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: 20,
+    gap: 12,
+  },
+  storyProgressRow: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  storyProgressSeg: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
+    height: 3.5,
+    borderRadius: 99,
   },
-  slideContent: {
-    alignItems: 'center',
-    paddingHorizontal: spacing['2xl'],
+  storyTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
-  iconWrapper: {
-    width: 140,
-    height: 140,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing['3xl'],
+  storyTimeLabel: {
+    fontSize: 28,
+    fontWeight: "800",
+    letterSpacing: -0.6,
   },
-  iconRing: {
-    ...StyleSheet.absoluteFillObject,
-    borderRadius: 70,
+  skipLabel: {
+    fontSize: 14.5,
+    fontWeight: "700",
   },
-  iconCircle: {
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    alignItems: 'center',
-    justifyContent: 'center',
+  storyBottomSheet: {
+    flex: 0.9,
+    backgroundColor: SPIRITUAL_COLORS.lightBg,
+    paddingHorizontal: 24,
+    paddingTop: 18,
+    justifyContent: "space-between",
   },
-  emoji: {
-    fontSize: 52,
-    lineHeight: 60,
+  storyTitle: {
+    fontSize: 28,
+    fontWeight: "800",
+    color: "#0F172A",
+    letterSpacing: -0.6,
   },
-  title: {
-    ...typography.largeTitle,
-    fontSize: 36,
-    lineHeight: 44,
-    textAlign: 'center',
-    marginBottom: spacing.lg,
+  storyBody: {
+    marginTop: 10,
+    fontSize: 15,
+    lineHeight: 22.5,
+    color: "#475569",
+    fontWeight: "500",
   },
-  subtitle: {
-    ...typography.body,
-    fontSize: 17,
-    lineHeight: 26,
-    textAlign: 'center',
-    paddingHorizontal: spacing.sm,
+  storyFooterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
   },
-  footer: {
-    paddingHorizontal: spacing.xl,
-    gap: spacing.xl,
+  storyBackCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "#E4E8F2",
+    alignItems: "center",
+    justifyContent: "center",
   },
-  dots: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  dot: {
-    height: 8,
-    borderRadius: 4,
-  },
-  buttonWrapper: {
-    width: '100%',
-  },
-  button: {
-    paddingVertical: spacing.lg + 2,
-    borderRadius: radius.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  buttonText: {
-    ...typography.headline,
-    fontWeight: '700',
-  },
-  skipRow: {
-    alignItems: 'center',
-    minHeight: 20,
-  },
-  skipText: {
-    ...typography.subhead,
+  storyNextBtn: {
+    flex: 1,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: MINT,
+    alignItems: "center",
+    justifyContent: "center",
   },
 });

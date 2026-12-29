@@ -1,15 +1,53 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 
+import { todayISO } from "@/lib/dateUtils";
+import { sumSlotItems } from "@/lib/health/calculations";
+import {
+  getGoalsOrDefaults,
+  getMealSlots,
+  getWaterLogsForDate,
+} from "@/lib/health/healthStorage";
 import { HEALTH_COLORS } from "@/lib/health/healthTheme";
+import type { MealSlot } from "@/lib/health/types";
 
 export default function DietNudgesPreviewScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const [nextMeal, setNextMeal] = useState<MealSlot | null>(null);
+  const [waterMl, setWaterMl] = useState(0);
+  const [waterGoalMl, setWaterGoalMl] = useState(2500);
+
+  const load = useCallback(async () => {
+    const [slots, water, goals] = await Promise.all([
+      getMealSlots(),
+      getWaterLogsForDate(todayISO()),
+      getGoalsOrDefaults(),
+    ]);
+    setNextMeal(slots.find((s) => !s.isGymMarker) ?? null);
+    setWaterMl(water.reduce((s, w) => s + w.ml, 0));
+    setWaterGoalMl(goals.waterGoalMl);
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  const mealTotals = nextMeal ? sumSlotItems(nextMeal.items) : null;
+  const mealTitle = nextMeal
+    ? `Time for ${nextMeal.name.toLowerCase()}`
+    : "Meal reminder preview";
+  const mealBody = nextMeal
+    ? `${nextMeal.items.map((i) => i.name).slice(0, 2).join(" and ") || nextMeal.name}. ${mealTotals?.kcal ?? 0} kcal, ${mealTotals?.proteinG ?? 0} g protein.`
+    : "Add a meal time in Meal plan to preview your personalized meal alert here.";
+
   const nowStr = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const dateStr = new Date().toLocaleDateString("en-GB", {
     weekday: "long",
@@ -58,8 +96,8 @@ export default function DietNudgesPreviewScreen() {
               <Ionicons name="restaurant-outline" size={20} color={HEALTH_COLORS.actionInk} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.notifTitle}>Time for lunch</Text>
-              <Text style={styles.notifBody}>Daal chawal and 2 eggs. 647 kcal, 36 g protein.</Text>
+              <Text style={styles.notifTitle}>{mealTitle}</Text>
+              <Text style={styles.notifBody}>{mealBody}</Text>
             </View>
             <Text style={styles.notifTime}>now</Text>
           </View>
@@ -84,7 +122,9 @@ export default function DietNudgesPreviewScreen() {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.notifTitle}>Water check</Text>
-              <Text style={styles.notifBody}>You&apos;re at 1,100 of 2,500 ml.</Text>
+              <Text style={styles.notifBody}>
+                You&apos;re at {waterMl.toLocaleString()} of {waterGoalMl.toLocaleString()} ml.
+              </Text>
             </View>
             <Text style={styles.notifTime}>now</Text>
           </View>
@@ -108,8 +148,8 @@ export default function DietNudgesPreviewScreen() {
               <Ionicons name="footsteps-outline" size={20} color={HEALTH_COLORS.ink} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.notifTitle}>Coffee, then gym</Text>
-              <Text style={styles.notifBody}>Black coffee at 5:00, gym at 5:30.</Text>
+              <Text style={styles.notifTitle}>Workout nudge</Text>
+              <Text style={styles.notifBody}>Ready for a session? Tap to start live tracking.</Text>
             </View>
             <Text style={styles.notifTime}>in 3 h</Text>
           </View>

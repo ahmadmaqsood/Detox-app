@@ -27,6 +27,7 @@ import {
   computeItemMacros,
   sumMealTotals,
 } from "@/lib/health/calculations";
+import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { HEALTH_COLORS, HEALTH_RADIUS } from "@/lib/health/healthTheme";
 import type {
   DishVisualKind,
@@ -76,10 +77,12 @@ const SCAN_STEPS = [
 export function MealScanOverlay({
   visible,
   label = "Reading your meal",
+  dishKind = "chicken_roti",
   onCancel,
 }: {
   visible: boolean;
   label?: string;
+  dishKind?: DishVisualKind;
   onCancel: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -158,7 +161,7 @@ export function MealScanOverlay({
             <View style={[styles.corner, styles.cornerBR]} />
 
             {/* Dish */}
-            <DishFigure kind="chicken_roti" size={172} darkBg animated />
+            <DishFigure kind={dishKind} size={172} darkBg animated />
 
             {/* Ping-pong laser beam w/ trailing gradient */}
             {beamVisible && (
@@ -189,14 +192,14 @@ export function MealScanOverlay({
             {/* Floating callout bubbles */}
             {op1 > 0.02 && (
               <View style={[styles.callout, { top: 24, left: 18, opacity: op1 }]}>
-                <Text style={styles.calloutTitle}>Boiled rice</Text>
-                <Text style={styles.calloutSub}>about 200 g</Text>
+                <Text style={styles.calloutTitle}>Reading dish</Text>
+                <Text style={styles.calloutSub}>matching foods</Text>
               </View>
             )}
             {op2 > 0.02 && (
               <View style={[styles.callout, { top: 24, right: 18, opacity: op2 }]}>
-                <Text style={styles.calloutTitle}>Chicken</Text>
-                <Text style={styles.calloutSub}>150 g, you said</Text>
+                <Text style={styles.calloutTitle}>Portion size</Text>
+                <Text style={styles.calloutSub}>estimating grams</Text>
               </View>
             )}
           </View>
@@ -369,8 +372,7 @@ export function MealResultModal({
 
   if (!draft) return null;
 
-  const isBiryani = (draft.dishName ?? "").toLowerCase().includes("biryani");
-  const dishKind: DishVisualKind = isBiryani ? "biryani" : "chicken_roti";
+  const dishKind: DishVisualKind = resolveDishVisual(draft.dishName, items);
   const eatenPct = targetKcal > 0 ? Math.min(100, (eatenAlready / targetKcal) * 100) : 0;
   const mealPct = targetKcal > 0 ? Math.min(100 - eatenPct, ((totals.kcal * k) / targetKcal) * 100) : 0;
   const finalLeft = leftBeforeKcal - totals.kcal;
@@ -546,6 +548,7 @@ export function MealResultModal({
                 carbsG: totals.carbsG,
                 fatG: totals.fatG,
                 items,
+                dishVisual: dishKind,
               });
             }}
             style={{ height: 60, borderRadius: 30 }}
@@ -568,6 +571,7 @@ export function MealLoggedOverlay({
   targetKcal,
   totalEaten,
   title,
+  dishVisual,
   onDone,
 }: {
   visible: boolean;
@@ -578,6 +582,7 @@ export function MealLoggedOverlay({
   targetKcal: number;
   totalEaten: number;
   title: string;
+  dishVisual?: DishVisualKind;
   onDone: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -659,7 +664,12 @@ export function MealLoggedOverlay({
             >
               <View style={{ alignItems: "center", gap: 2 }}>
                 <View style={{ transform: [{ translateY: hopY }] }}>
-                  <DishFigure kind="chicken_roti" size={122} darkBg animated />
+                  <DishFigure
+                    kind={dishVisual ?? resolveDishVisual(title)}
+                    size={128}
+                    darkBg
+                    animated
+                  />
                 </View>
                 <Text style={styles.ringCaption}>{pct}% of today</Text>
               </View>

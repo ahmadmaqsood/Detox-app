@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { sumSlotItems } from "@/lib/health/calculations";
+import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { searchFoods } from "@/lib/health/foodCatalog";
 import { HEALTH_COLORS, HEALTH_RADIUS } from "@/lib/health/healthTheme";
 import type { FoodItem, MealSlot } from "@/lib/health/types";
@@ -45,10 +46,14 @@ export function AddMealModal({
   const [showSearch, setShowSearch] = useState(false);
 
   const results = useMemo(
-    () => searchFoods(searchQuery, customFoods, 10),
+    () => searchFoods(searchQuery, customFoods, 12),
     [searchQuery, customFoods],
   );
   const usualSlots = slots.filter((s) => !s.isGymMarker && s.items.length > 0).slice(0, 4);
+  const previewKind = useMemo(
+    () => (textInput.trim().length > 1 ? resolveDishVisual(textInput) : "plate"),
+    [textInput],
+  );
 
   const handleCameraPress = (kind: "camera" | "gallery") => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -99,7 +104,7 @@ export function AddMealModal({
             <View style={[styles.corner, styles.cornerBL]} />
             <View style={[styles.corner, styles.cornerBR]} />
 
-            <DishFigure kind="chicken_roti" size={146} darkBg animated />
+            <DishFigure kind={previewKind} size={148} darkBg animated />
 
             <View style={styles.camControls}>
               <Pressable
@@ -150,31 +155,25 @@ export function AddMealModal({
             </View>
           </View>
 
-          {/* Your Usual Meals 4-up Grid */}
-          {usualSlots.length > 0 && (
-            <View style={{ gap: 10 }}>
-              <View style={styles.usualHeader}>
-                <Text style={styles.sectionTitle}>Your usual meals</Text>
-                <Pressable onPress={() => setShowSearch((v) => !v)} hitSlop={8}>
-                  <Text style={styles.searchToggle}>
-                    {showSearch ? "Hide search" : "Search DB"}
-                  </Text>
-                </Pressable>
-              </View>
+          {/* Your Usual Meals 4-up Grid (real slots only) or Food Library */}
+          <View style={{ gap: 10 }}>
+            <View style={styles.usualHeader}>
+              <Text style={styles.sectionTitle}>
+                {usualSlots.length > 0 ? "Your usual meals" : "Food library"}
+              </Text>
+              <Pressable onPress={() => setShowSearch((v) => !v)} hitSlop={8}>
+                <Text style={styles.searchToggle}>
+                  {showSearch ? "Hide search" : "Search DB"}
+                </Text>
+              </Pressable>
+            </View>
 
+            {usualSlots.length > 0 && (
               <View style={styles.usualGrid}>
                 {usualSlots.map((slot) => {
                   const kcal = sumSlotItems(slot.items).kcal;
-                  const shortTitle =
-                    slot.name === "Breakfast"
-                      ? "Oats"
-                      : slot.name === "Lunch"
-                        ? "Daal chawal"
-                        : slot.name === "After gym"
-                          ? "Banana"
-                          : slot.name === "Dinner"
-                            ? "Chicken roti"
-                            : slot.name;
+                  const shortTitle = slot.items[0]?.name || slot.name;
+                  const visual = slot.dishVisual ?? resolveDishVisual(slot.name, slot.items);
                   return (
                     <Pressable
                       key={slot.id}
@@ -184,7 +183,7 @@ export function AddMealModal({
                       }}
                       style={styles.usualCard}
                     >
-                      <DishFigure kind={slot.dishVisual ?? "plate"} size={48} animated={false} />
+                      <DishFigure kind={visual} size={52} withTile animated={false} />
                       <Text style={styles.usualName} numberOfLines={2}>
                         {shortTitle}
                       </Text>
@@ -193,41 +192,45 @@ export function AddMealModal({
                   );
                 })}
               </View>
-            </View>
-          )}
+            )}
+          </View>
 
-          {/* Optional Offline Food DB Search */}
-          {showSearch && (
+          {/* Optional Offline Food DB Search (auto-expanded when no usual slots yet) */}
+          {(showSearch || usualSlots.length === 0) && (
             <View style={{ gap: 8 }}>
               <View style={styles.searchBar}>
                 <Ionicons name="search" size={18} color={HEALTH_COLORS.muted} />
                 <TextInput
                   value={searchQuery}
                   onChangeText={setSearchQuery}
-                  placeholder="rice, chawal, chicken, dahi, egg..."
+                  placeholder="pudding, pasta, biryani, oats, tea, mango..."
                   placeholderTextColor={HEALTH_COLORS.subtle}
                   style={styles.searchInput}
                 />
               </View>
-              {results.map((food) => (
-                <Pressable
-                  key={food.id}
-                  onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    onPickFood(food);
-                  }}
-                  style={styles.foodRow}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.foodName}>{food.nameEn}</Text>
-                    <Text style={styles.foodMeta}>
-                      {food.nameLocal ? `${food.nameLocal} · ` : ""}
-                      {food.kcal} kcal · P {food.protein}g per 100g
-                    </Text>
-                  </View>
-                  <Ionicons name="add-circle" size={24} color={HEALTH_COLORS.primary} />
-                </Pressable>
-              ))}
+              {results.map((food) => {
+                const visual = food.dishVisual ?? resolveDishVisual(food.nameEn);
+                return (
+                  <Pressable
+                    key={food.id}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      onPickFood(food);
+                    }}
+                    style={styles.foodRow}
+                  >
+                    <DishFigure kind={visual} size={42} withTile animated={false} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.foodName}>{food.nameEn}</Text>
+                      <Text style={styles.foodMeta}>
+                        {food.nameLocal ? `${food.nameLocal} · ` : ""}
+                        {food.kcal} kcal · P {food.protein}g per 100g
+                      </Text>
+                    </View>
+                    <Ionicons name="add-circle" size={24} color={HEALTH_COLORS.primary} />
+                  </Pressable>
+                );
+              })}
             </View>
           )}
 

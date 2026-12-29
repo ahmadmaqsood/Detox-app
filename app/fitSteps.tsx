@@ -75,7 +75,7 @@ export default function FitStepsScreen() {
   const [goals, setGoals] = useState({
     stepsGoal: 10000,
     heightCm: 175,
-    weightKg: 74.7,
+    weightKg: 70,
   });
   const [selectedHour, setSelectedHour] = useState(() => {
     const h = new Date().getHours();
@@ -178,7 +178,7 @@ export default function FitStepsScreen() {
   const [mx, my] = roadPoint(uProg);
 
   const distKm = calculateStepDistanceKm(stepDay.steps, goals.heightCm);
-  const stepKcal = Math.round(stepDay.steps * 0.045 * (goals.weightKg / 74.7));
+  const stepKcal = Math.round(stepDay.steps * 0.042 * (goals.weightKg / 70));
   const walkMinDone = Math.round(stepDay.steps / 100);
   const minLeft = calculateWalkMinutesLeft(stepDay.steps, goals.stepsGoal);
   const stepsLeft = Math.max(0, goals.stepsGoal - stepDay.steps);

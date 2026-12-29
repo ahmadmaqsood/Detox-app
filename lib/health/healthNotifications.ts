@@ -13,7 +13,7 @@ import {
 import { ensureNotificationHandler, requestNotificationPermissions } from "@/lib/smartNotifications";
 
 const HEALTH_NOTIF_PREFIX = "health_v2_";
-const MAX_PENDING = 60; // Respects iOS 64 pending notification limit!
+const MAX_PENDING = 42; // Budgets iOS 64 pending ceiling alongside Detox (6), Urge (1) & Spiritual (14)
 
 export const HEALTH_CHANNELS = {
   meals: "health-meals",
@@ -140,7 +140,7 @@ export async function rebuildHealthNotifications(): Promise<number> {
       const base = new Date(now);
       base.setDate(base.getDate() + dayOffset);
       base.setSeconds(0, 0);
-      const isoDay = base.toISOString().slice(0, 10);
+      const isoDay = `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, "0")}-${String(base.getDate()).padStart(2, "0")}`;
       const isoWd = jsDayToIsoWeekday(base.getDay());
       const jsWd = base.getDay();
 

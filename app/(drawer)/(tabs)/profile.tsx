@@ -1,844 +1,817 @@
-import { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
-import { type DrawerNavigationProp } from '@react-navigation/drawer';
-import { PlatformSymbol } from '@/components/PlatformSymbol';
-import * as Haptics from 'expo-haptics';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Animated, { FadeInDown } from 'react-native-reanimated';
+/**
+ * Screen 3 — Redesigned Profile Screen (`app/(drawer)/(tabs)/profile.tsx`)
+ * Exact match to the new Profile design:
+ * - Violet XP Hero Card with mint avatar, member-since date, edit pencil button & XP bar
+ * - 3-Column KPI Card (Day streak, Best streak, Urges resisted)
+ * - Last 7 Days Card (green tick if >=50% habits done, else count) -> Insights
+ * - Badges Card (unlocked amber badges + dashed next-up progress badge) -> Achievements
+ * - My Setup Card (My habits, Places, Support contact, Body details)
+ */
 
-import { useAppTheme } from '@/theme';
-import { spacing, radius } from '@/theme/spacing';
-import { Card } from '@/components/Card';
-import { Heading, Body, Caption } from '@/components/Typography';
+import { Ionicons } from "@expo/vector-icons";
+import { type DrawerNavigationProp } from "@react-navigation/drawer";
+import * as Haptics from "expo-haptics";
+import { useFocusEffect, useNavigation, useRouter } from "expo-router";
+import React, { useCallback, useState } from "react";
 import {
-  evaluateUserLevel,
-  formatUserLevelLabel,
-  getLevelBlurb,
-  type RelapseTrend,
-  type UserLevel,
-  type UserLevelState,
-} from '@/lib/userLevel';
-import { useScrollToTopOnTabFocus } from '@/lib/useScrollToTopOnTabFocus';
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import Animated, { FadeInDown } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
 import {
-  getEntriesCompletionSummary,
+  IconTile,
+  RoundIconBtn,
+  SectionTitleRow,
+  SpiritualCard,
+  SpiritualLoadingView,
+} from "@/components/spiritual/SpiritualPrimitives";
+import {
+  evaluateAchievementProgress,
+  loadAchievementSnapshot,
+} from "@/lib/achievementProgress";
+import { todayISO } from "@/lib/dateUtils";
+import {
   getGlobalLongestStreak,
   getGlobalStreak,
-  getLifeAreaBalance,
-  getMemberSinceYear,
-  getModeComparisonStats,
-  getMonthlyStats,
-  getMostMissedHabit,
-  getRelapseCount,
-  getRelapseCountsLastTwoWindows,
-  getRiskiestRelapseHour,
-  getTopRelapseTrigger,
+  getRecentDailyEntries,
   getUnlockedAchievementIds,
-  getWeeklyStats,
-  getWeekdayWeekendCompletion,
-  getYearlyStats,
-  type LifeAreaBalanceRow,
-  type ModeComparison,
-} from '@/lib/firestoreDatabase';
-import { syncFirestoreAchievements } from '@/lib/firestoreAchievements';
-import { formatRelapseHourLabel, RELAPSE_TRIGGERS } from '@/lib/relapseTriggers';
-import type { LifeArea } from '@/lib/types';
+  getUrgeSessions,
+} from "@/lib/firestoreDatabase";
+import {
+  buildLastSevenDayDots,
+  getActiveAndPausedHabitCounts,
+  getPlacesPrefs,
+  getSupportContactPrefs,
+  getUserProfilePrefs,
+  resolvePlaceLabel,
+} from "@/lib/profile/profileStorage";
+import type {
+  SevenDayHabitDot,
+  UserProfilePrefs,
+} from "@/lib/profile/types";
+import { MASTER_ACHIEVEMENTS } from "@/lib/seed/masterCatalog";
+import { formatDayMonth } from "@/lib/spiritual/prayerMath";
+import {
+  SPIRITUAL_COLORS
+} from "@/lib/spiritual/spiritualTheme";
+import {
+  getLocalUrgeSessions,
+  mergeUrgeSessions,
+} from "@/lib/urgeSupportService";
+import { useScrollToTopOnTabFocus } from "@/lib/useScrollToTopOnTabFocus";
+import { useMode } from "@/store/ModeContext";
 
-function levelAccentColor(level: UserLevel, t: ReturnType<typeof useAppTheme>): string {
-  if (level === 'advanced') return t.accent;
-  if (level === 'intermediate') return '#A78BFA';
-  return t.warning;
+interface ProfileBadgePreview {
+  id: string;
+  title: string;
+  unlocked: boolean;
+  current: number;
+  target: number;
+  icon: keyof typeof Ionicons.glyphMap;
 }
 
-function trendCopy(trend: RelapseTrend): string {
-  switch (trend) {
-    case 'improving':
-      return 'Relapses (30d): fewer than prior 30d — helps level up.';
-    case 'worsening':
-      return 'Relapses (30d): up vs prior 30d — level may stay capped.';
-    default:
-      return 'Relapses (30d): similar to prior window.';
-  }
-}
+const BADGE_ICONS: Array<keyof typeof Ionicons.glyphMap> = [
+  "flame-outline",
+  "sparkles-outline",
+  "trophy-outline",
+];
 
-function bestModeLabel(modes: ModeComparison[]): { title: string; detail: string } {
-  if (modes.length === 0)
-    return { title: '—', detail: 'No mode data yet' };
-  const sorted = [...modes].sort((a, b) => b.rate - a.rate);
-  const top = sorted[0];
-  const second = sorted[1];
-  if (second && Math.abs(top.rate - second.rate) < 5)
-    return { title: 'Balanced', detail: 'Home and hostel are close' };
-  const label = top.mode === 'home' ? 'Home' : 'Hostel';
-  return { title: label, detail: `${top.rate}% completion in ${label.toLowerCase()} habits` };
-}
-
-function weakWindowInsight(
-  w: Awaited<ReturnType<typeof getWeekdayWeekendCompletion>>,
-): { title: string; detail: string } {
-  const total = w.weekdayTotal + w.weekendTotal;
-  if (total < 14)
-    return {
-      title: 'Building data',
-      detail: 'We’ll flag weekends vs weekdays after more logs',
-    };
-  const diff = w.weekendRate - w.weekdayRate;
-  if (Math.abs(diff) < 8)
-    return {
-      title: 'Balanced',
-      detail: 'Weekends and weekdays look similar',
-    };
-  if (diff < 0)
-    return {
-      title: 'Weekends',
-      detail: `${w.weekdayRate - w.weekendRate}% lower completion Sat–Sun`,
-    };
-  return {
-    title: 'Weekdays',
-    detail: `${w.weekendRate - w.weekdayRate}% lower completion Mon–Fri`,
-  };
-}
-
-function weakDetailText(
-  weak: { title: string; detail: string } | null,
-): string {
-  if (!weak) return 'Log habits to compare weekends vs weekdays.';
-  if (weak.title === 'Building data') return weak.detail;
-  return `${weak.detail} Evenings and nights are high-risk — structure them.`;
-}
-
-const LIFE_AREA_LABEL: Record<LifeArea, string> = {
-  spiritual: 'Spiritual',
-  physical: 'Physical',
-  mental: 'Mental',
-  work: 'Work',
-  walk: 'Walk',
-  learning: 'Learning',
-  cold_shower: 'Cold Shower',
-  reading: 'Reading',
-  meditation: 'Meditation',
-  stretching: 'Stretching',
-  food: 'Food',
-};
-
-const LIFE_AREA_CHART_COLOR: Record<LifeArea, string> = {
-  spiritual: '#A78BFA',
-  physical: '#34D399',
-  mental: '#60A5FA',
-  work: '#F59E0B',
-  walk: '#10B981',
-  learning: '#818CF8',
-  cold_shower: '#06B6D4',
-  reading: '#EC4899',
-  meditation: '#8B5CF6',
-  stretching: '#F97316',
-  food: '#EAB308',
-};
-
-function relapseTriggerLabel(tag: string): string {
-  return RELAPSE_TRIGGERS.find((x) => x.id === tag)?.label ?? tag;
+interface ProfileState {
+  prefs: UserProfilePrefs;
+  streak: number;
+  bestStreak: number;
+  urgesResisted: number;
+  xp: number;
+  xpToNext: number;
+  xpProgressPct: number;
+  sevenDays: SevenDayHabitDot[];
+  unlockedCount: number;
+  totalBadges: number;
+  featuredBadges: ProfileBadgePreview[];
+  activeHabits: number;
+  pausedHabits: number;
+  activePlaceLabel: string;
+  supportName: string;
 }
 
 export default function ProfileScreen() {
-  const t = useAppTheme();
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<DrawerNavigationProp<any>>();
-  const router = useRouter();
   const scrollRef = useScrollToTopOnTabFocus();
+  const { mode } = useMode();
 
-  const [currentStreak, setCurrentStreak] = useState(0);
-  const [longestStreak, setLongestStreak] = useState(0);
-  const [relapses, setRelapses] = useState(0);
-  const [weeklyPct, setWeeklyPct] = useState(0);
-  const [monthlyPct, setMonthlyPct] = useState(0);
-  const [yearlyPct, setYearlyPct] = useState(0);
-  const [modeComp, setModeComp] = useState<ModeComparison[]>([]);
-  const [weekendWeekday, setWeekendWeekday] = useState<Awaited<
-    ReturnType<typeof getWeekdayWeekendCompletion>
-  > | null>(null);
-  const [mostMissed, setMostMissed] = useState<{ name: string; missed: number } | null>(null);
-  const [entrySummary, setEntrySummary] = useState({ total: 0, done: 0, rate: 0 });
-  const [memberYear, setMemberYear] = useState<number | null>(null);
-  const [userLevelState, setUserLevelState] = useState<UserLevelState | null>(null);
-  const [lifeBalance, setLifeBalance] = useState<LifeAreaBalanceRow[]>([]);
-  const [topRelapseTrigger, setTopRelapseTrigger] = useState<{
-    tag: string;
-    count: number;
-  } | null>(null);
-  const [riskiestRelapse, setRiskiestRelapse] = useState<{
-    hour: number;
-    count: number;
-  } | null>(null);
-  const [unlockedAchievements, setUnlockedAchievements] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const [data, setData] = useState<ProfileState | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
-    await syncFirestoreAchievements();
+    const today = todayISO();
     const [
+      prefs,
       streak,
-      best,
-      relapseN,
-      weekly,
-      monthly,
-      yearly,
-      modes,
-      ww,
-      missed,
-      summary,
-      sinceY,
-      relWindows,
-      balance,
-      topTrig,
-      riskyHour,
-      achRows,
+      bestStreak,
+      entries,
+      remoteUrges,
+      localUrges,
+      unlockedIds,
+      snapshot,
+      habitCounts,
+      placesPrefs,
+      supportPrefs,
     ] = await Promise.all([
-      getGlobalStreak(),
-      getGlobalLongestStreak(),
-      getRelapseCount(),
-      getWeeklyStats(1),
-      getMonthlyStats(1),
-      getYearlyStats(),
-      getModeComparisonStats(),
-      getWeekdayWeekendCompletion(),
-      getMostMissedHabit(),
-      getEntriesCompletionSummary(),
-      getMemberSinceYear(),
-      getRelapseCountsLastTwoWindows(),
-      getLifeAreaBalance(7),
-      getTopRelapseTrigger(),
-      getRiskiestRelapseHour(),
-      getUnlockedAchievementIds(),
+      getUserProfilePrefs(),
+      getGlobalStreak().catch(() => 0),
+      getGlobalLongestStreak().catch(() => 0),
+      getRecentDailyEntries(14).catch(() => []),
+      getUrgeSessions(100).catch(() => []),
+      getLocalUrgeSessions().catch(() => []),
+      getUnlockedAchievementIds().catch(
+        () => [] as Array<{ achievementId: string; unlockedAt: string }>,
+      ),
+      loadAchievementSnapshot().catch(() => null),
+      getActiveAndPausedHabitCounts(),
+      getPlacesPrefs(mode),
+      getSupportContactPrefs(),
     ]);
 
-    setCurrentStreak(streak);
-    setLongestStreak(best);
-    setRelapses(relapseN);
-    setWeeklyPct(weekly[0]?.rate ?? 0);
-    setMonthlyPct(monthly[0]?.rate ?? 0);
-    setYearlyPct(yearly[0]?.rate ?? 0);
-    setModeComp(modes);
-    setWeekendWeekday(ww);
-    setMostMissed(missed);
-    setEntrySummary(summary);
-    setMemberYear(sinceY);
-    setUserLevelState(
-      evaluateUserLevel({
-        currentStreak: streak,
-        longestStreak: best,
-        consistencyPercent: summary.rate,
-        relapsesLast30: relWindows.last30,
-        relapsesPrev30: relWindows.prev30,
-      }),
-    );
-    setLifeBalance(balance);
-    setTopRelapseTrigger(topTrig);
-    setRiskiestRelapse(riskyHour);
-    setUnlockedAchievements(new Set(achRows.map((r) => r.achievementId)));
-  }, []);
+    const mergedUrges = mergeUrgeSessions(remoteUrges, localUrges);
+    const urgesResisted = mergedUrges.filter((u) => u.status === "resisted").length;
+
+    const progressMap = snapshot ? evaluateAchievementProgress(snapshot) : {};
+    const unlockedSet = new Set(unlockedIds.map((u) => u.achievementId));
+
+    // Build 3 featured badges: up to 2 unlocked + next closest in-progress
+    const unlockedDefs = MASTER_ACHIEVEMENTS.filter((a) => unlockedSet.has(a.id));
+    const lockedDefs = MASTER_ACHIEVEMENTS.filter((a) => !unlockedSet.has(a.id));
+
+    // Sort locked by highest % completion so "next up" feels real & motivating
+    const sortedLocked = [...lockedDefs].sort((a, b) => {
+      const pa = progressMap[a.id];
+      const pb = progressMap[b.id];
+      const ra = pa && pa.target > 0 ? pa.current / pa.target : 0;
+      const rb = pb && pb.target > 0 ? pb.current / pb.target : 0;
+      return rb - ra;
+    });
+
+    const pickedUnlocked = unlockedDefs.slice(-2);
+    const needLocked = Math.max(1, 3 - pickedUnlocked.length);
+    const pickedLocked = sortedLocked.slice(0, needLocked);
+
+    const featuredBadges: ProfileBadgePreview[] = [
+      ...pickedUnlocked.map((def, idx) => ({
+        id: def.id,
+        title: def.title,
+        unlocked: true,
+        current: progressMap[def.id]?.target ?? 1,
+        target: progressMap[def.id]?.target ?? 1,
+        icon: BADGE_ICONS[idx % BADGE_ICONS.length],
+      })),
+      ...pickedLocked.map((def) => ({
+        id: def.id,
+        title: def.title,
+        unlocked: false,
+        current: Math.min(
+          progressMap[def.id]?.current ?? 0,
+          progressMap[def.id]?.target ?? 1,
+        ),
+        target: progressMap[def.id]?.target ?? 1,
+        icon: "star-outline" as keyof typeof Ionicons.glyphMap,
+      })),
+    ].slice(0, 3);
+
+    const xp = unlockedIds.length * 25 + urgesResisted * 25 + streak * 5;
+    const stepSize = 75;
+    const xpInBand = xp % stepSize;
+    const xpToNext = stepSize - xpInBand;
+    const xpProgressPct = Math.round((xpInBand / stepSize) * 100);
+
+    setData({
+      prefs,
+      streak,
+      bestStreak: Math.max(streak, bestStreak),
+      urgesResisted,
+      xp,
+      xpToNext,
+      xpProgressPct,
+      sevenDays: buildLastSevenDayDots(entries, today),
+      unlockedCount: unlockedIds.length,
+      totalBadges: MASTER_ACHIEVEMENTS.length,
+      featuredBadges,
+      activeHabits: habitCounts.active,
+      pausedHabits: habitCounts.paused,
+      activePlaceLabel: resolvePlaceLabel(placesPrefs, mode),
+      supportName: supportPrefs.primaryName.trim() || "Add someone",
+    });
+  }, [mode]);
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      void load();
     }, [load]),
   );
 
-  const bestMode = useMemo(() => bestModeLabel(modeComp), [modeComp]);
-  const weakWindow = useMemo(
-    () => (weekendWeekday ? weakWindowInsight(weekendWeekday) : null),
-    [weekendWeekday],
-  );
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  }, [load]);
 
-  const levelForUi = userLevelState?.level ?? 'beginner';
-  const levelMeta = useMemo(() => {
-    const lv = userLevelState?.level ?? 'beginner';
-    return {
-      color: levelAccentColor(lv, t),
-      blurb: getLevelBlurb(lv),
-      label: formatUserLevelLabel(lv),
-    };
-  }, [userLevelState, t]);
+  if (!data) {
+    return <SpiritualLoadingView label="Loading your profile..." />;
+  }
+
+  const displayName = data.prefs.displayName.trim() || "Your name";
+  const initial = data.prefs.avatarEmoji || displayName.charAt(0).toUpperCase() || "U";
 
   return (
-    <View style={{ flex: 1, backgroundColor: t.background }}>
-      <View style={[styles.screenHeader, { paddingTop: insets.top + spacing.md }]}>
-        <Pressable
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            navigation.getParent<DrawerNavigationProp<any>>()?.openDrawer();
-          }}
-          hitSlop={12}
-        >
-          <PlatformSymbol ios="line.3.horizontal" material="menu" tintColor={t.textPrimary} size={22} />
-        </Pressable>
-        <Heading variant="title3">Profile</Heading>
-        <Pressable
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            router.push('/(drawer)/settings');
-          }}
-          hitSlop={12}
-        >
-          <PlatformSymbol ios="gearshape" material="settings" tintColor={t.textSecondary} size={22} />
-        </Pressable>
-      </View>
-
+    <View style={styles.root}>
       <ScrollView
         ref={scrollRef}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingTop: Math.max(insets.top, 14) + 10,
+            paddingBottom: Math.max(insets.bottom, 16) + 104,
+          },
+        ]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={SPIRITUAL_COLORS.violet}
+          />
+        }
       >
-        {/* User hero */}
-        <Animated.View entering={FadeInDown.springify().damping(18)}>
-          <Card animated style={styles.heroCard}>
-            <View style={[styles.avatar, { backgroundColor: t.accent }]}>
-              <Heading variant="title1" color={t.textInverse}>
-                U
-              </Heading>
-            </View>
-            <View style={styles.heroText}>
-              <Heading variant="title2">Your journey</Heading>
-              <Caption variant="footnote" color={t.textMuted}>
-                {memberYear ? `Member since ${memberYear}` : 'Building your baseline'}
-              </Caption>
-            </View>
-            <View style={[styles.levelPill, { borderColor: levelMeta.color + '55' }]}>
-              <Caption variant="caption2" color={levelMeta.color} style={styles.levelPillText}>
-                {userLevelState ? levelMeta.label : '…'}
-              </Caption>
-            </View>
-          </Card>
-        </Animated.View>
+        {/* Top Header */}
+        <View style={styles.header}>
+          <View style={styles.headerLeft}>
+            <RoundIconBtn
+              icon="menu"
+              onPress={() => navigation.openDrawer()}
+              accessibilityLabel="Open navigation menu"
+            />
+            <Text style={styles.headerTitle}>Profile</Text>
+          </View>
+          <RoundIconBtn
+            icon="settings-outline"
+            onPress={() => router.push("/(drawer)/settings" as any)}
+            accessibilityLabel="Open settings"
+          />
+        </View>
 
-        {/* Tools */}
-        <Animated.View entering={FadeInDown.delay(40).springify().damping(18)}>
-          <SectionLabel t={t}>Tools</SectionLabel>
-          <Card style={styles.sectionCard}>
-            <ProfileLinkRow
-              icon={{ ios: 'heart.text.square.fill', android: 'health_and_safety', web: 'health_and_safety' }}
-              label="Log a relapse"
-              detail="Capture trigger and note"
-              onPress={() => router.push('/relapseLog')}
-              t={t}
-            />
-            <ProfileLinkRow
-              icon={{ ios: 'clock.badge.checkmark.fill', android: 'schedule', web: 'schedule' }}
-              label="Time blocks"
-              detail="Routines & work blocks"
-              onPress={() => router.push('/(drawer)/timeBlocks')}
-              t={t}
-            />
-            <ProfileLinkRow
-              icon={{ ios: 'eye.slash.fill', android: 'visibility_off', web: 'visibility_off' }}
-              label="Focus mode"
-              detail="Opens, reminders, usage"
-              onPress={() => router.push('/(drawer)/focusMode')}
-              t={t}
-              last
-            />
-          </Card>
-        </Animated.View>
+        {/* Violet Profile Hero Card (#4F3FF0) */}
+        <Animated.View entering={FadeInDown.duration(260)} style={styles.heroCard}>
+          <View style={styles.heroTopRow}>
+            <View
+              style={[
+                styles.avatar,
+                { backgroundColor: data.prefs.avatarColor || SPIRITUAL_COLORS.mint },
+              ]}
+            >
+              <Text style={styles.avatarText}>{initial}</Text>
+            </View>
 
-        {/* 1. User summary */}
-        <Animated.View entering={FadeInDown.delay(60).springify().damping(18)}>
-          <SectionLabel t={t}>User summary</SectionLabel>
-          <Card style={styles.sectionCard}>
-            <View style={styles.summaryRow}>
-              <SummaryStat
-                icon={{ ios: 'flame.fill', android: 'whatshot', web: 'whatshot' }}
-                label="Current streak"
-                value={String(currentStreak)}
-                suffix="days"
-                color={t.accent}
-                t={t}
-              />
-              <View style={[styles.vSep, { backgroundColor: t.border }]} />
-              <SummaryStat
-                icon={{ ios: 'trophy.fill', android: 'emoji_events', web: 'emoji_events' }}
-                label="Longest streak"
-                value={String(longestStreak)}
-                suffix="days"
-                color="#F59E0B"
-                t={t}
-              />
-              <View style={[styles.vSep, { backgroundColor: t.border }]} />
-              <SummaryStat
-                icon={{ ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }}
-                label="Relapses"
-                value={String(relapses)}
-                suffix="logged"
-                color={t.danger}
-                t={t}
+            <View style={{ flex: 1 }}>
+              <Text numberOfLines={1} style={styles.heroName}>
+                {displayName}
+              </Text>
+              <Text style={styles.heroSince}>
+                Here since {formatDayMonth(data.prefs.memberSinceIso)}
+              </Text>
+            </View>
+
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => { });
+                router.push("/editProfile" as any);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Edit profile"
+              style={({ pressed }) => [styles.editBtn, pressed && { opacity: 0.8 }]}
+            >
+              <Ionicons name="pencil" size={18} color="#FFFFFF" />
+            </Pressable>
+          </View>
+
+          <View style={styles.xpBlock}>
+            <View style={styles.xpRow}>
+              <Text style={styles.xpBold}>{data.xp} XP</Text>
+              <Text style={styles.xpSub}>
+                {data.xpToNext} XP to the next badge
+              </Text>
+            </View>
+            <View style={styles.xpTrack}>
+              <View
+                style={[
+                  styles.xpFill,
+                  { width: `${Math.max(data.xp > 0 ? 8 : 0, data.xpProgressPct)}%` },
+                ]}
               />
             </View>
-          </Card>
+          </View>
         </Animated.View>
 
-        {/* 2. Performance */}
-        <Animated.View entering={FadeInDown.delay(100).springify().damping(18)}>
-          <SectionLabel t={t}>Performance</SectionLabel>
-          <Card style={styles.sectionCard}>
-            <PerfRow label="This week" pct={weeklyPct} t={t} />
-            <PerfRow label="This month" pct={monthlyPct} t={t} />
-            <PerfRow label="This year" pct={yearlyPct} t={t} last             />
-          </Card>
+        {/* 3-Column KPI Card */}
+        <Animated.View entering={FadeInDown.delay(40).duration(260)}>
+          <SpiritualCard style={styles.kpiCard}>
+            <View style={styles.kpiCol}>
+              <Ionicons
+                name="flame-outline"
+                size={21}
+                color={SPIRITUAL_COLORS.goldIcon}
+              />
+              <Text style={styles.kpiNum}>{data.streak}</Text>
+              <Text style={styles.kpiLabel}>Day streak</Text>
+            </View>
+
+            <View style={styles.kpiCol}>
+              <Ionicons
+                name="trophy-outline"
+                size={21}
+                color={SPIRITUAL_COLORS.violet}
+              />
+              <Text style={styles.kpiNum}>{data.bestStreak}</Text>
+              <Text style={styles.kpiLabel}>Best streak</Text>
+            </View>
+
+            <View style={styles.kpiCol}>
+              <Ionicons
+                name="shield-checkmark-outline"
+                size={21}
+                color={SPIRITUAL_COLORS.emerald}
+              />
+              <Text style={styles.kpiNum}>{data.urgesResisted}</Text>
+              <Text style={styles.kpiLabel}>Urges resisted</Text>
+            </View>
+          </SpiritualCard>
         </Animated.View>
 
-        {/* Relapse analytics */}
-        <Animated.View entering={FadeInDown.delay(120).springify().damping(18)}>
-          <SectionLabel t={t}>Relapse analytics</SectionLabel>
-          <Card style={styles.sectionCard}>
-            <InsightRow
-              icon={{ ios: 'tag.fill', android: 'label', web: 'label' }}
-              label="Most common trigger"
-              value={topRelapseTrigger ? relapseTriggerLabel(topRelapseTrigger.tag) : '—'}
-              detail={
-                topRelapseTrigger
-                  ? `${topRelapseTrigger.count} logged · tap Tools to log honestly`
-                  : 'No triggers logged yet'
-              }
-              t={t}
-            />
-            <InsightRow
-              icon={{ ios: 'clock.fill', android: 'schedule', web: 'schedule' }}
-              label="Riskiest time"
-              value={
-                riskiestRelapse
-                  ? formatRelapseHourLabel(riskiestRelapse.hour)
-                  : '—'
-              }
-              detail={
-                riskiestRelapse
-                  ? `${riskiestRelapse.count} relapse${riskiestRelapse.count === 1 ? '' : 's'} in this window`
-                  : 'Patterns appear after you log a few relapses'
-              }
-              t={t}
-              last
-            />
-          </Card>
+        {/* Last 7 Days Card */}
+        <Animated.View entering={FadeInDown.delay(80).duration(260)}>
+          <SpiritualCard style={styles.cardGap}>
+            <View style={styles.cardHeadRow}>
+              <Text style={styles.cardHeading}>Last 7 days</Text>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => { });
+                  router.navigate("/(drawer)/(tabs)/streaks" as any);
+                }}
+                hitSlop={8}
+                style={styles.linkRow}
+              >
+                <Text style={styles.linkText}>Insights</Text>
+                <Ionicons
+                  name="chevron-forward"
+                  size={15}
+                  color={SPIRITUAL_COLORS.lightMuted}
+                />
+              </Pressable>
+            </View>
+
+            <View style={styles.daysRow}>
+              {data.sevenDays.map((day) => (
+                <View key={day.isoDate} style={styles.dayCol}>
+                  <View
+                    style={[
+                      styles.dayBox,
+                      day.metHalf ? styles.dayBoxDone : styles.dayBoxIdle,
+                    ]}
+                  >
+                    {day.metHalf ? (
+                      <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.dayBoxNum}>{day.doneCount}</Text>
+                    )}
+                  </View>
+                  <Text style={styles.dayLetter}>{day.letter}</Text>
+                </View>
+              ))}
+            </View>
+
+            <Text style={styles.footnote}>
+              A tick is a day with at least half your habits done.
+            </Text>
+          </SpiritualCard>
         </Animated.View>
 
-        {/* Life balance */}
-        <Animated.View entering={FadeInDown.delay(130).springify().damping(18)}>
-          <SectionLabel t={t}>Life balance (7 days)</SectionLabel>
-          <LifeBalanceCard rows={lifeBalance} t={t} />
+        {/* Badges Card */}
+        <Animated.View entering={FadeInDown.delay(120).duration(260)}>
+          <SpiritualCard style={styles.cardGap}>
+            <View style={styles.cardHeadRow}>
+              <Text style={styles.cardHeading}>Badges</Text>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => { });
+                  router.navigate("/(drawer)/achievements" as any);
+                }}
+                hitSlop={8}
+                style={styles.linkRow}
+              >
+                <Text style={styles.linkText}>
+                  {data.unlockedCount} of {data.totalBadges}
+                </Text>
+                <Ionicons
+                  name="chevron-forward"
+                  size={15}
+                  color={SPIRITUAL_COLORS.lightMuted}
+                />
+              </Pressable>
+            </View>
+
+            <View style={styles.badgesRow}>
+              {data.featuredBadges.map((b) => (
+                <Pressable
+                  key={b.id}
+                  onPress={() => router.navigate("/(drawer)/achievements" as any)}
+                  style={styles.badgeCol}
+                >
+                  {b.unlocked ? (
+                    <View style={styles.badgeUnlocked}>
+                      <Ionicons name={b.icon} size={26} color="#FFFFFF" />
+                    </View>
+                  ) : (
+                    <View style={styles.badgeLocked}>
+                      <Text style={styles.badgeProgText}>
+                        {b.current}/{b.target}
+                      </Text>
+                    </View>
+                  )}
+                  <Text numberOfLines={1} style={styles.badgeTitle}>
+                    {b.title}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </SpiritualCard>
         </Animated.View>
 
-        {/* 3. Behavior insights */}
-        <Animated.View entering={FadeInDown.delay(140).springify().damping(18)}>
-          <SectionLabel t={t}>Behavior insights</SectionLabel>
-          <Card style={styles.sectionCard}>
-            <InsightRow
-              icon={{ ios: 'house.fill', android: 'home', web: 'home' }}
-              label="Best mode"
-              value={bestMode.title}
-              detail={bestMode.detail}
-              t={t}
-            />
-            <InsightRow
-              icon={{ ios: 'moon.stars.fill' as any, android: 'nights_stay', web: 'nights_stay' }}
-              label="Weak window"
-              value={weakWindow?.title ?? '—'}
-              detail={weakDetailText(weakWindow)}
-              t={t}
-            />
-            <InsightRow
-              icon={{ ios: 'chart.line.downtrend.xyaxis', android: 'trending_down', web: 'trending_down' }}
-              label="Most missed"
-              value={mostMissed?.name ?? '—'}
-              detail={
-                mostMissed
-                  ? `${mostMissed.missed} miss${mostMissed.missed === 1 ? '' : 'es'} logged`
-                  : 'No misses logged yet'
-              }
-              t={t}
-              last
-            />
-          </Card>
-        </Animated.View>
+        {/* My Setup Section */}
+        <Animated.View entering={FadeInDown.delay(160).duration(260)} style={styles.setupSection}>
+          <SectionTitleRow title="My setup" />
 
-        {/* Achievements + Progress level moved to Drawer → Achievements */}
+          <SpiritualCard style={styles.setupCard}>
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => { });
+                router.navigate("/(drawer)/habits" as any);
+              }}
+              style={styles.setupRow}
+            >
+              <IconTile
+                icon="list-outline"
+                bg={SPIRITUAL_COLORS.violetTint}
+                color={SPIRITUAL_COLORS.violet}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>My habits</Text>
+                <Text style={styles.rowSub}>
+                  {data.activeHabits} active
+                  {data.pausedHabits > 0 ? `, ${data.pausedHabits} paused` : ""}
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={SPIRITUAL_COLORS.lightMuted}
+              />
+            </Pressable>
+
+            <View style={styles.divider} />
+
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => { });
+                router.push("/places" as any);
+              }}
+              style={styles.setupRow}
+            >
+              <IconTile
+                icon="location-outline"
+                bg={SPIRITUAL_COLORS.blueTint}
+                color={SPIRITUAL_COLORS.blueIcon}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>Places</Text>
+                <Text style={styles.rowSub}>{data.activePlaceLabel} now</Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={SPIRITUAL_COLORS.lightMuted}
+              />
+            </Pressable>
+
+            <View style={styles.divider} />
+
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => { });
+                router.push("/supportContact" as any);
+              }}
+              style={styles.setupRow}
+            >
+              <IconTile
+                icon="call-outline"
+                bg={SPIRITUAL_COLORS.emeraldTint}
+                color={SPIRITUAL_COLORS.emeraldIcon}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>Support contact</Text>
+                <Text style={styles.rowSub}>{data.supportName}</Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={SPIRITUAL_COLORS.lightMuted}
+              />
+            </Pressable>
+
+            <View style={styles.divider} />
+
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => { });
+                router.push("/editProfile" as any);
+              }}
+              style={styles.setupRow}
+            >
+              <IconTile
+                icon="scale-outline"
+                bg={SPIRITUAL_COLORS.goldTint}
+                color={SPIRITUAL_COLORS.goldIcon}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>Body details</Text>
+                <Text style={styles.rowSub}>Used by Diet and Fitness</Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={SPIRITUAL_COLORS.lightMuted}
+              />
+            </Pressable>
+          </SpiritualCard>
+        </Animated.View>
       </ScrollView>
     </View>
   );
 }
 
-function ProfileLinkRow({
-  icon,
-  label,
-  detail,
-  onPress,
-  t,
-  last,
-}: {
-  icon: { ios: string; android: string; web: string };
-  label: string;
-  detail: string;
-  onPress: () => void;
-  t: ReturnType<typeof useAppTheme>;
-  last?: boolean;
-}) {
-  return (
-    <Pressable
-      onPress={() => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        onPress();
-      }}
-      style={[
-        styles.linkRow,
-        !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border },
-      ]}
-    >
-      <View style={[styles.linkIconWrap, { backgroundColor: t.cardElevated }]}>
-        <PlatformSymbol ios={icon.ios} material={icon.android} tintColor={t.accent} size={18} />
-      </View>
-      <View style={styles.linkBody}>
-        <Body variant="headline">{label}</Body>
-        <Caption variant="footnote" color={t.textSecondary}>
-          {detail}
-        </Caption>
-      </View>
-      <PlatformSymbol ios="chevron.right" material="chevron_right" tintColor={t.textMuted} size={16} />
-    </Pressable>
-  );
-}
-
-function LifeBalanceCard({
-  rows,
-  t,
-}: {
-  rows: LifeAreaBalanceRow[];
-  t: ReturnType<typeof useAppTheme>;
-}) {
-  return (
-    <Card style={styles.sectionCard}>
-      {rows.map((row, i) => {
-        const pct = row.total === 0 ? 0 : Math.round((row.done / row.total) * 100);
-        const color = LIFE_AREA_CHART_COLOR[row.lifeArea];
-        const last = i === rows.length - 1;
-        return (
-          <View
-            key={row.lifeArea}
-            style={[
-              styles.balanceRow,
-              !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border },
-            ]}
-          >
-            <View style={styles.balanceTop}>
-              <Body variant="subhead">{LIFE_AREA_LABEL[row.lifeArea]}</Body>
-              <Caption variant="caption1" color={color} style={{ fontWeight: '700' }}>
-                {row.total === 0 ? '—' : `${pct}%`}
-              </Caption>
-            </View>
-            <View style={[styles.balanceTrack, { backgroundColor: t.border }]}>
-              <View
-                style={[
-                  styles.balanceFill,
-                  {
-                    width: `${pct}%`,
-                    backgroundColor: color,
-                  },
-                ]}
-              />
-            </View>
-            <Caption variant="caption2" color={t.textMuted}>
-              {row.done} done · {row.total} logs · last 7 days
-            </Caption>
-          </View>
-        );
-      })}
-    </Card>
-  );
-}
-
-// Achievements UI moved to Drawer → Achievements.
-
-function SectionLabel({ children, t }: { children: string; t: ReturnType<typeof useAppTheme> }) {
-  return (
-    <Caption variant="caption1" color={t.textMuted} style={styles.sectionLabel}>
-      {children.toUpperCase()}
-    </Caption>
-  );
-}
-
-function SummaryStat({
-  icon,
-  label,
-  value,
-  suffix,
-  color,
-  t,
-}: {
-  icon: { ios: string; android: string; web: string };
-  label: string;
-  value: string;
-  suffix: string;
-  color: string;
-  t: ReturnType<typeof useAppTheme>;
-}) {
-  return (
-    <View style={styles.summaryCell}>
-      <PlatformSymbol ios={icon.ios} material={icon.android} tintColor={color} size={16} />
-      <Heading variant="title3" style={{ color }}>
-        {value}
-      </Heading>
-      <Caption variant="caption2" color={t.textMuted} style={{ textAlign: 'center' }}>
-        {label}
-      </Caption>
-      <Caption variant="caption2" color={t.textMuted} style={{ opacity: 0.8 }}>
-        {suffix}
-      </Caption>
-    </View>
-  );
-}
-
-function PerfRow({
-  label,
-  pct,
-  t,
-  last,
-}: {
-  label: string;
-  pct: number;
-  t: ReturnType<typeof useAppTheme>;
-  last?: boolean;
-}) {
-  return (
-    <View style={[styles.perfRow, !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}>
-      <Body variant="bodyMedium">{label}</Body>
-      <View style={styles.perfRight}>
-        <Caption variant="caption1" color={t.accent} style={styles.perfPct}>
-          {pct}%
-        </Caption>
-        <View style={[styles.perfTrack, { backgroundColor: t.border }]}>
-          <View
-            style={[
-              styles.perfFill,
-              {
-                width: `${Math.min(100, pct)}%`,
-                backgroundColor: t.accent,
-              },
-            ]}
-          />
-        </View>
-      </View>
-    </View>
-  );
-}
-
-function InsightRow({
-  icon,
-  label,
-  value,
-  detail,
-  t,
-  last,
-}: {
-  icon: { ios: string; android: string; web: string };
-  label: string;
-  value: string;
-  detail: string;
-  t: ReturnType<typeof useAppTheme>;
-  last?: boolean;
-}) {
-  return (
-    <View
-      style={[
-        styles.insightRow,
-        !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border },
-      ]}
-    >
-      <View style={[styles.insightIcon, { backgroundColor: t.cardElevated }]}>
-        <PlatformSymbol ios={icon.ios} material={icon.android} tintColor={t.textSecondary} size={18} />
-      </View>
-      <View style={styles.insightBody}>
-        <Caption variant="caption2" color={t.textMuted}>
-          {label}
-        </Caption>
-        <Body variant="headline">{value}</Body>
-        <Caption variant="footnote" color={t.textSecondary}>
-          {detail}
-        </Caption>
-      </View>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  screenHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing.xl,
-    paddingBottom: spacing.md,
+  root: {
+    flex: 1,
+    backgroundColor: SPIRITUAL_COLORS.lightBg,
   },
   content: {
-    padding: spacing.xl,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing['5xl'],
-    gap: spacing.md,
+    paddingHorizontal: 20,
+    gap: 16,
   },
-  sectionLabel: {
-    marginLeft: spacing.xs,
-    marginBottom: spacing.xs,
-    fontWeight: '600',
-    letterSpacing: 0.8,
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  headerLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  headerTitle: {
+    fontSize: 24,
+    fontWeight: "800",
+    letterSpacing: -0.6,
+    color: SPIRITUAL_COLORS.lightInk,
   },
   heroCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
+    backgroundColor: SPIRITUAL_COLORS.violet,
+    borderRadius: 28,
+    padding: 20,
+    gap: 18,
+  },
+  heroTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
   },
   avatar: {
-    width: 56,
-    height: 56,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
+    width: 58,
+    height: 58,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  heroText: {
+  avatarText: {
+    fontSize: 24,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.mintInk,
+  },
+  heroName: {
+    fontSize: 22,
+    fontWeight: "800",
+    color: "#FFFFFF",
+    letterSpacing: -0.4,
+  },
+  heroSince: {
+    fontSize: 13.5,
+    fontWeight: "600",
+    color: SPIRITUAL_COLORS.darkHeroSub,
+    marginTop: 2,
+  },
+  editBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "rgba(255,255,255,0.18)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  xpBlock: {
+    gap: 8,
+  },
+  xpRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  xpBold: {
+    fontSize: 13.5,
+    fontWeight: "800",
+    color: "#FFFFFF",
+  },
+  xpSub: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: SPIRITUAL_COLORS.darkHeroSub,
+  },
+  xpTrack: {
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: "rgba(255,255,255,0.22)",
+    overflow: "hidden",
+  },
+  xpFill: {
+    height: "100%",
+    borderRadius: 5,
+    backgroundColor: SPIRITUAL_COLORS.mint,
+  },
+  kpiCard: {
+    flexDirection: "row",
+    paddingVertical: 18,
+    paddingHorizontal: 10,
+  },
+  kpiCol: {
     flex: 1,
-    gap: spacing.xxs,
+    alignItems: "center",
+    gap: 4,
   },
-  levelPill: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radius.full,
-    borderWidth: 1,
+  kpiNum: {
+    fontSize: 26,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
+    letterSpacing: -0.6,
+    marginTop: 2,
   },
-  levelPillText: {
-    fontWeight: '700',
-    letterSpacing: 0.5,
+  kpiLabel: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: SPIRITUAL_COLORS.lightMuted,
   },
-  sectionCard: {
-    paddingVertical: spacing.sm,
+  cardGap: {
+    gap: 14,
+  },
+  cardHeadRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  cardHeading: {
+    fontSize: 17,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
+    letterSpacing: -0.3,
   },
   linkRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    paddingVertical: spacing.md,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
   },
-  linkIconWrap: {
-    width: 40,
-    height: 40,
+  linkText: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: SPIRITUAL_COLORS.lightMuted,
+  },
+  daysRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: 6,
+  },
+  dayCol: {
+    flex: 1,
+    alignItems: "center",
+    gap: 6,
+  },
+  dayBox: {
+    width: "100%",
+    aspectRatio: 1,
+    maxWidth: 40,
     borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
-  linkBody: {
+  dayBoxDone: {
+    backgroundColor: SPIRITUAL_COLORS.emerald,
+  },
+  dayBoxIdle: {
+    backgroundColor: "#EEF0F7",
+  },
+  dayBoxNum: {
+    fontSize: 13.5,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightChipText,
+  },
+  dayLetter: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: SPIRITUAL_COLORS.lightMuted,
+  },
+  footnote: {
+    fontSize: 12.5,
+    fontWeight: "500",
+    color: SPIRITUAL_COLORS.lightMuted,
+  },
+  badgesRow: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+    gap: 10,
+    paddingTop: 2,
+  },
+  badgeCol: {
     flex: 1,
-    gap: spacing.xxs,
+    alignItems: "center",
+    gap: 8,
   },
-  balanceRow: {
-    paddingVertical: spacing.md,
-    gap: spacing.xs,
+  badgeUnlocked: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "#D9822B",
+    alignItems: "center",
+    justifyContent: "center",
   },
-  balanceTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  badgeLocked: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    borderWidth: 2,
+    borderStyle: "dashed",
+    borderColor: "#9BA3B7",
+    alignItems: "center",
+    justifyContent: "center",
   },
-  balanceTrack: {
-    height: 6,
-    borderRadius: 3,
-    overflow: 'hidden',
+  badgeProgText: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightMuted,
   },
-  balanceFill: {
-    height: '100%',
-    borderRadius: 3,
+  badgeTitle: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
+    textAlign: "center",
   },
-  achGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-    paddingVertical: spacing.xs,
+  setupSection: {
+    gap: 12,
   },
-  achCell: {
-    width: '48%',
-    flexGrow: 1,
-    minWidth: 140,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    padding: spacing.md,
-    alignItems: 'center',
-    gap: spacing.xs,
+  setupCard: {
+    paddingVertical: 4,
+    paddingHorizontal: 16,
   },
-  summaryRow: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
+  setupRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 13,
+    paddingVertical: 14,
   },
-  summaryCell: {
-    flex: 1,
-    alignItems: 'center',
-    gap: spacing.xxs,
-    paddingVertical: spacing.sm,
+  divider: {
+    height: 1,
+    backgroundColor: SPIRITUAL_COLORS.lightDivider,
   },
-  vSep: {
-    width: StyleSheet.hairlineWidth,
-    marginVertical: spacing.sm,
+  rowTitle: {
+    fontSize: 15.5,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
   },
-  perfRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: spacing.md,
-    gap: spacing.lg,
-  },
-  perfRight: {
-    flex: 1,
-    maxWidth: 140,
-    alignItems: 'flex-end',
-    gap: spacing.xs,
-  },
-  perfPct: {
-    fontWeight: '700',
-  },
-  perfTrack: {
-    height: 6,
-    width: '100%',
-    borderRadius: 3,
-    overflow: 'hidden',
-  },
-  perfFill: {
-    height: '100%',
-    borderRadius: 3,
-  },
-  insightRow: {
-    flexDirection: 'row',
-    gap: spacing.md,
-    paddingVertical: spacing.md,
-  },
-  insightIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  insightBody: {
-    flex: 1,
-    gap: spacing.xxs,
-  },
-  levelCard: {
-    alignItems: 'center',
-    paddingVertical: spacing['2xl'],
-    gap: spacing.sm,
-  },
-  levelIconWrap: {
-    width: 56,
-    height: 56,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.xs,
-  },
-  levelBlurb: {
-    textAlign: 'center',
-    paddingHorizontal: spacing.lg,
-    lineHeight: 22,
-  },
-  levelStats: {
-    marginTop: spacing.sm,
+  rowSub: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: SPIRITUAL_COLORS.lightMuted,
+    marginTop: 2,
   },
 });

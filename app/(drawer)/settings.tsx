@@ -1,524 +1,709 @@
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { PlatformSymbol } from '@/components/PlatformSymbol';
-import * as Haptics from 'expo-haptics';
-import Animated, { FadeInDown } from 'react-native-reanimated';
-import { useNavigation, useRouter } from 'expo-router';
-import { type DrawerNavigationProp } from '@react-navigation/drawer';
-import { useCallback, useEffect, useState } from 'react';
+/**
+ * Screen 1 — Redesigned Settings Hub (`app/(drawer)/settings.tsx`) + Log Out Bottom Sheet.
+ * Exact match to the Settings design:
+ * - Look segmented selector (Light | Dark | Auto)
+ * - App card (Modules, Notifications, Places, Vibration)
+ * - Safety and privacy card (Support contact, Privacy and lock)
+ * - Your data card (Backup pill, Export, Start over)
+ * - About card (Help and feedback, Privacy policy and terms)
+ * - Log out pill (opens exact "Log out?" bottom sheet), Delete account link, Version 1.0.0
+ */
 
-import { getCurrentFirebaseUser, signOutUser } from '@/lib/firebase';
-import { softDeleteUserAccount } from '@/lib/firestoreDatabase';
-import { getNotificationsEnabled, setNotificationsEnabled } from '@/lib/notificationPrefs';
-import { rescheduleSmartNotifications } from '@/lib/smartNotifications';
+import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import { useFocusEffect, useRouter } from "expo-router";
+import React, { useCallback, useState } from "react";
 import {
-  DEFAULT_SUPPORT_CONTACT,
-  formatPhoneDisplay,
-  getSupportContact,
-  saveSupportContact,
-} from '@/lib/urgeSupportService';
-import type { UrgeSupportContact } from '@/lib/types';
-import { useAppTheme } from '@/theme';
-import { useAppearance } from '@/store/AppearanceContext';
-import { spacing, radius } from '@/theme/spacing';
-import { Card } from '@/components/Card';
-import { Body, Caption, Heading } from '@/components/Typography';
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import Animated, { FadeIn, SlideInDown } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-interface SettingsRow {
+import {
+  IconTile,
+  SectionTitleRow,
+  SpiritualButton,
+  SpiritualCard,
+  SpiritualLoadingView,
+  SpiritualScreenHeader,
+  SpiritualToggle,
+} from "@/components/spiritual/SpiritualPrimitives";
+import { signOutUser } from "@/lib/firebase";
+import {
+  getPlacesPrefs,
+  getSupportContactPrefs,
+  resolvePlaceLabel,
+} from "@/lib/profile/profileStorage";
+import {
+  formatBackupTimeLabel,
+  formatEnabledModulesSummary,
+  getAppSettings,
+  updateAppSettings,
+} from "@/lib/settings/settingsStorage";
+import type { AppSettingsState } from "@/lib/settings/types";
+import {
+  SPIRITUAL_BTN_SHADOW,
+  SPIRITUAL_COLORS,
+} from "@/lib/spiritual/spiritualTheme";
+import {
+  useAppearance,
+  type ThemePreference,
+} from "@/store/AppearanceContext";
+import { useMode } from "@/store/ModeContext";
+
+const LOOK_OPTIONS: Array<{
+  value: ThemePreference;
   label: string;
-  icon: { ios: string; android: string; web: string };
-  type: 'chevron' | 'toggle';
-  value?: boolean;
-  destructive?: boolean;
-}
-
-const SECTIONS: { title: string; rows: SettingsRow[] }[] = [
-  {
-    title: 'Account',
-    rows: [
-      { label: 'Log out', icon: { ios: 'rectangle.portrait.and.arrow.right', android: 'logout', web: 'logout' }, type: 'chevron' },
-      { label: 'Delete Account', icon: { ios: 'trash.fill', android: 'delete-forever', web: 'delete' }, type: 'chevron', destructive: true },
-    ],
-  },
-  {
-    title: 'Appearance',
-    rows: [],
-  },
-  {
-    title: 'General',
-    rows: [
-      { label: 'Haptic Feedback', icon: { ios: 'hand.tap.fill', android: 'touch_app', web: 'touch_app' }, type: 'toggle', value: true },
-      { label: 'Default Mode', icon: { ios: 'house.fill', android: 'home', web: 'home' }, type: 'chevron' },
-    ],
-  },
-  {
-    title: 'Data',
-    rows: [
-      { label: 'Export Data', icon: { ios: 'square.and.arrow.up.fill', android: 'upload', web: 'upload' }, type: 'chevron' },
-      { label: 'Reset All Data', icon: { ios: 'trash.fill', android: 'delete', web: 'delete' }, type: 'chevron' },
-    ],
-  },
-  {
-    title: 'About',
-    rows: [
-      { label: 'Privacy Policy', icon: { ios: 'lock.fill', android: 'lock', web: 'lock' }, type: 'chevron' },
-      { label: 'Version', icon: { ios: 'info.circle.fill', android: 'info', web: 'info' }, type: 'chevron' },
-    ],
-  },
+  icon: keyof typeof Ionicons.glyphMap;
+}> = [
+  { value: "light", label: "Light", icon: "sunny-outline" },
+  { value: "dark", label: "Dark", icon: "moon-outline" },
+  { value: "auto", label: "Auto", icon: "phone-portrait-outline" },
 ];
 
 export default function SettingsScreen() {
-  const t = useAppTheme();
-  const { scheme, setScheme, toggleScheme } = useAppearance();
-  const isDark = scheme === 'dark';
-  const insets = useSafeAreaInsets();
-  const navigation = useNavigation<DrawerNavigationProp<any>>();
   const router = useRouter();
-  const [notificationsOn, setNotificationsOn] = useState(true);
-  const [supportContact, setSupportContact] = useState<UrgeSupportContact>(DEFAULT_SUPPORT_CONTACT);
-  const [contactModalOpen, setContactModalOpen] = useState(false);
-  const [contactNameDraft, setContactNameDraft] = useState(DEFAULT_SUPPORT_CONTACT.name);
-  const [contactPhoneDraft, setContactPhoneDraft] = useState(DEFAULT_SUPPORT_CONTACT.phone);
+  const insets = useSafeAreaInsets();
+  const { preference, setPreference } = useAppearance();
+  const { mode } = useMode();
 
-  const loadNotif = useCallback(async () => {
-    const [nOn, sc] = await Promise.all([
-      getNotificationsEnabled(),
-      getSupportContact(),
+  const [settings, setSettings] = useState<AppSettingsState | null>(null);
+  const [placeLabel, setPlaceLabel] = useState("Hostel");
+  const [supportName, setSupportName] = useState("Add someone");
+  const [logoutSheetOpen, setLogoutSheetOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const load = useCallback(async () => {
+    const [appSet, places, support] = await Promise.all([
+      getAppSettings(),
+      getPlacesPrefs(mode),
+      getSupportContactPrefs(),
     ]);
-    setNotificationsOn(nOn);
-    setSupportContact(sc);
-  }, []);
+    setSettings(appSet);
+    setPlaceLabel(resolvePlaceLabel(places, mode));
+    setSupportName(support.primaryName.trim() || "Add someone");
+  }, [mode]);
 
-  useEffect(() => {
-    loadNotif();
-  }, [loadNotif]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  if (!settings) {
+    return <SpiritualLoadingView label="Loading settings..." />;
+  }
+
+  const backupLabel = formatBackupTimeLabel(settings.lastBackupAt);
+  const notifSub = !settings.notifications.allowNotifications
+    ? "Paused"
+    : settings.notifications.quietHoursEnabled
+      ? "Quiet from 11 PM to 5:30 AM"
+      : "On";
+  const privacySub = settings.privacy.lockWithFingerprint
+    ? "Fingerprint on"
+    : settings.privacy.discreetNotifications
+      ? "Discreet lock screen"
+      : "Manage lock & AI coach access";
+
+  const handleConfirmLogout = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    try {
+      await signOutUser();
+      setLogoutSheetOpen(false);
+      router.replace("/login" as any);
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   return (
-    <View style={{ flex: 1, backgroundColor: t.background }}>
-      {/* Header */}
-      <View style={[styles.header, { paddingTop: insets.top + spacing.md }]}>
-        <Pressable
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            navigation.openDrawer();
-          }}
-          hitSlop={12}
-        >
-          <PlatformSymbol ios="line.3.horizontal" material="menu" tintColor={t.textPrimary} size={22} />
-        </Pressable>
-        <Heading variant="title3">Settings</Heading>
-        <View style={{ width: 22 }} />
-      </View>
+    <View style={styles.root}>
+      <SpiritualScreenHeader title="Settings" onBack={() => router.back()} />
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 16) + 32 },
+        ]}
         showsVerticalScrollIndicator={false}
       >
-        {SECTIONS.map((section, si) => (
-          <Animated.View
-            key={section.title}
-            entering={FadeInDown.delay(si * 80).springify().damping(18)}
-          >
-            <Caption
-              variant="caption1"
-              color={t.textMuted}
-              style={styles.sectionTitle}
-            >
-              {section.title.toUpperCase()}
-            </Caption>
-            <Card>
-              {section.title === 'Appearance' && (
-                <View style={{ gap: spacing.sm }}>
-                  <Pressable
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      toggleScheme();
-                    }}
-                    style={styles.row}
-                  >
-                    <View style={[styles.rowIcon, { backgroundColor: t.accent + '12' }]}>
-                      <PlatformSymbol
-                        ios={isDark ? "moon.fill" : "sun.max.fill"}
-                        material={isDark ? "nights-stay" : "weather-sunny"}
-                        tintColor={t.accent}
-                        size={16}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Body variant="bodyMedium">Dark Mode</Body>
-                      <Caption variant="caption2" color={t.textMuted}>
-                        {isDark ? "Dark theme active" : "Light theme active"}
-                      </Caption>
-                    </View>
-                    <Switch
-                      value={isDark}
-                      onValueChange={() => {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        toggleScheme();
-                      }}
-                      trackColor={{ false: t.border, true: t.accent + '60' }}
-                      thumbColor={isDark ? t.accent : t.textMuted}
-                    />
-                  </Pressable>
-
-                  <View style={[styles.themePillsRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border }]}>
-                    <Pressable
-                      onPress={() => {
-                        if (isDark) {
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                          setScheme('light');
-                        }
-                      }}
-                      style={[
-                        styles.themePillBtn,
-                        {
-                          backgroundColor: !isDark ? t.accent + '18' : t.cardElevated,
-                          borderColor: !isDark ? t.accent : t.border,
-                        },
-                      ]}
-                    >
-                      <PlatformSymbol
-                        ios="sun.max.fill"
-                        material="weather-sunny"
-                        tintColor={!isDark ? t.accent : t.textMuted}
-                        size={16}
-                      />
-                      <Body
-                        variant="subhead"
-                        style={{
-                          fontWeight: !isDark ? '700' : '500',
-                          color: !isDark ? t.accent : t.textSecondary,
-                        }}
-                      >
-                        Light
-                      </Body>
-                      {!isDark && (
-                        <PlatformSymbol
-                          ios="checkmark"
-                          material="check"
-                          tintColor={t.accent}
-                          size={14}
-                        />
-                      )}
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => {
-                        if (!isDark) {
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                          setScheme('dark');
-                        }
-                      }}
-                      style={[
-                        styles.themePillBtn,
-                        {
-                          backgroundColor: isDark ? t.accent + '18' : t.cardElevated,
-                          borderColor: isDark ? t.accent : t.border,
-                        },
-                      ]}
-                    >
-                      <PlatformSymbol
-                        ios="moon.fill"
-                        material="nights-stay"
-                        tintColor={isDark ? t.accent : t.textMuted}
-                        size={16}
-                      />
-                      <Body
-                        variant="subhead"
-                        style={{
-                          fontWeight: isDark ? '700' : '500',
-                          color: isDark ? t.accent : t.textSecondary,
-                        }}
-                      >
-                        Dark
-                      </Body>
-                      {isDark && (
-                        <PlatformSymbol
-                          ios="checkmark"
-                          material="check"
-                          tintColor={t.accent}
-                          size={14}
-                        />
-                      )}
-                    </Pressable>
-                  </View>
-                </View>
-              )}
-
-              {section.title === 'General' && (
-                <>
-                  <Pressable
-                    style={[styles.row, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}
-                  >
-                    <View style={[styles.rowIcon, { backgroundColor: t.accent + '12' }]}>
-                      <PlatformSymbol ios="bell.fill" material="notifications" tintColor={t.accent} size={16} />
-                    </View>
-                    <Body variant="bodyMedium" style={{ flex: 1 }}>
-                      Notifications
-                    </Body>
-                    <Switch
-                      value={notificationsOn}
-                      onValueChange={async (v) => {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        setNotificationsOn(v);
-                        await setNotificationsEnabled(v);
-                        await rescheduleSmartNotifications();
-                      }}
-                      trackColor={{ false: t.border, true: t.accent + '60' }}
-                      thumbColor={notificationsOn ? t.accent : t.textMuted}
-                    />
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      setContactNameDraft(supportContact.name);
-                      setContactPhoneDraft(supportContact.phone);
-                      setContactModalOpen(true);
-                    }}
-                    style={[styles.row, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}
-                  >
-                    <View style={[styles.rowIcon, { backgroundColor: t.accent + '12' }]}>
-                      <PlatformSymbol ios="phone.fill" material="call" tintColor={t.accent} size={16} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Body variant="bodyMedium">Support Contact</Body>
-                      <Caption variant="caption2" color={t.textMuted}>
-                        {supportContact.name} · {formatPhoneDisplay(supportContact.phone)}
-                      </Caption>
-                    </View>
-                    <PlatformSymbol ios="chevron.right" material="chevron_right" tintColor={t.textMuted} size={14} />
-                  </Pressable>
-                </>
-              )}
-
-              {section.rows.map((row, ri) => (
-                <Pressable
-                  key={row.label}
-                  onPress={
-                    section.title === 'Account' && row.label === 'Log out'
-                      ? () => {
-                          Alert.alert('Log out', 'Sign out of your account on this device?', [
-                            { text: 'Cancel', style: 'cancel' },
-                            {
-                              text: 'Log out',
-                              style: 'destructive',
-                              onPress: async () => {
-                                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-                                await signOutUser();
-                                router.replace('/login');
-                              },
-                            },
-                          ]);
-                        }
-                      : section.title === 'Account' && row.label === 'Delete Account'
-                      ? () => {
-                          Alert.alert(
-                            'Delete Account',
-                            'Are you sure you want to delete your account? Your account will be marked as deleted and deactivated. To log in again later, an admin must approve your reactivation.',
-                            [
-                              { text: 'Cancel', style: 'cancel' },
-                              {
-                                text: 'Delete Account',
-                                style: 'destructive',
-                                onPress: async () => {
-                                  try {
-                                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-                                    const user = getCurrentFirebaseUser();
-                                    if (user) {
-                                      await softDeleteUserAccount(user.uid);
-                                    }
-                                    await signOutUser();
-                                    router.replace('/login');
-                                    Alert.alert(
-                                      'Account Deactivated',
-                                      'Your account has been deactivated. Contact admin if you need reactivation.'
-                                    );
-                                  } catch (e) {
-                                    console.error('Failed to soft delete account:', e);
-                                    Alert.alert('Error', 'Could not deactivate account. Please try again.');
-                                  }
-                                },
-                              },
-                            ]
-                          );
-                        }
-                      : undefined
+        {/* Look (Light | Dark | Auto) */}
+        <SectionTitleRow title="Look" />
+        <View style={styles.lookBar}>
+          {LOOK_OPTIONS.map((opt) => {
+            const active = preference === opt.value;
+            return (
+              <Pressable
+                key={opt.value}
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setPreference(opt.value);
+                }}
+                style={[styles.lookItem, active && styles.lookItemActive]}
+              >
+                <Ionicons
+                  name={opt.icon}
+                  size={17}
+                  color={
+                    active
+                      ? SPIRITUAL_COLORS.lightInk
+                      : SPIRITUAL_COLORS.lightMuted
                   }
+                />
+                <Text
                   style={[
-                    styles.row,
-                    (ri > 0 || section.title === 'General') && {
-                      borderTopWidth: StyleSheet.hairlineWidth,
-                      borderTopColor: t.border,
-                    },
+                    styles.lookText,
+                    active && { color: SPIRITUAL_COLORS.lightInk },
                   ]}
                 >
-                  <View style={[styles.rowIcon, { backgroundColor: (row.destructive ? t.warning : t.accent) + '12' }]}>
-                    <PlatformSymbol ios={row.icon.ios} material={row.icon.android} tintColor={row.destructive ? t.warning : t.accent} size={16} />
-                  </View>
-                  <Body variant="bodyMedium" style={[{ flex: 1 }, row.destructive && { color: t.warning }]}>
-                    {row.label}
-                  </Body>
-                  {row.type === 'toggle' ? (
-                    <Switch
-                      value={row.value}
-                      trackColor={{ false: t.border, true: t.accent + '60' }}
-                      thumbColor={row.value ? t.accent : t.textMuted}
-                    />
-                  ) : (
-                    <PlatformSymbol ios="chevron.right" material="chevron_right" tintColor={t.textMuted} size={14} />
-                  )}
-                </Pressable>
-              ))}
-            </Card>
-          </Animated.View>
-        ))}
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* App Section */}
+        <SectionTitleRow title="App" />
+        <SpiritualCard style={styles.groupCard}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/settingsModules" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="grid-outline"
+              bg={SPIRITUAL_COLORS.violetTint}
+              color={SPIRITUAL_COLORS.violet}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Modules</Text>
+              <Text style={styles.rowSub}>
+                {formatEnabledModulesSummary(settings.modules)}
+              </Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+
+          <View style={styles.divider} />
+
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/settingsNotifications" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="notifications-outline"
+              bg={SPIRITUAL_COLORS.goldTint}
+              color={SPIRITUAL_COLORS.goldIcon}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Notifications</Text>
+              <Text style={styles.rowSub}>{notifSub}</Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+
+          <View style={styles.divider} />
+
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/places" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="location-outline"
+              bg={SPIRITUAL_COLORS.blueTint}
+              color={SPIRITUAL_COLORS.blueIcon}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Places</Text>
+              <Text style={styles.rowSub}>{placeLabel} is your default</Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <IconTile
+              icon="phone-portrait-outline"
+              bg="#EEF0F7"
+              color={SPIRITUAL_COLORS.lightInk}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Vibration</Text>
+              <Text style={styles.rowSub}>
+                A soft tap when you tick something
+              </Text>
+            </View>
+            <SpiritualToggle
+              value={settings.vibrationEnabled}
+              onValueChange={async (val) => {
+                const next = await updateAppSettings({ vibrationEnabled: val });
+                setSettings(next);
+              }}
+              accessibilityLabel="Vibration feedback"
+            />
+          </View>
+        </SpiritualCard>
+
+        {/* Safety and privacy */}
+        <SectionTitleRow title="Safety and privacy" />
+        <SpiritualCard style={styles.groupCard}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/supportContact" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="call-outline"
+              bg={SPIRITUAL_COLORS.emeraldTint}
+              color={SPIRITUAL_COLORS.emeraldIcon}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Support contact</Text>
+              <Text style={styles.rowSub}>{supportName}</Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+
+          <View style={styles.divider} />
+
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/settingsPrivacy" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="lock-closed-outline"
+              bg="#EEF0F7"
+              color={SPIRITUAL_COLORS.lightInk}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Privacy and lock</Text>
+              <Text style={styles.rowSub}>{privacySub}</Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+        </SpiritualCard>
+
+        {/* Your data */}
+        <SectionTitleRow title="Your data" />
+        <SpiritualCard style={styles.groupCard}>
+          <Pressable
+            onPress={async () => {
+              Haptics.selectionAsync().catch(() => {});
+              const next = await updateAppSettings({
+                backupEnabled: !settings.backupEnabled,
+              });
+              setSettings(next);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="cloud-done-outline"
+              bg={SPIRITUAL_COLORS.emeraldTint}
+              color={SPIRITUAL_COLORS.emeraldIcon}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Backup</Text>
+              <Text style={styles.rowSub}>
+                {settings.backupEnabled ? backupLabel : "Off — stored on this phone only"}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.statusBadge,
+                settings.backupEnabled
+                  ? styles.statusBadgeOn
+                  : styles.statusBadgeOff,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusBadgeText,
+                  settings.backupEnabled
+                    ? { color: SPIRITUAL_COLORS.emeraldIcon }
+                    : { color: SPIRITUAL_COLORS.lightMuted },
+                ]}
+              >
+                {settings.backupEnabled ? "On" : "Off"}
+              </Text>
+            </View>
+          </Pressable>
+
+          <View style={styles.divider} />
+
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/settingsExport" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="download-outline"
+              bg="#EEF0F7"
+              color={SPIRITUAL_COLORS.lightInk}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Export</Text>
+              <Text style={styles.rowSub}>PDF or spreadsheet</Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+
+          <View style={styles.divider} />
+
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/settingsStartOver" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="refresh-outline"
+              bg={SPIRITUAL_COLORS.goldTint}
+              color={SPIRITUAL_COLORS.goldIcon}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Start over</Text>
+              <Text style={styles.rowSub}>Streaks only, or everything</Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+        </SpiritualCard>
+
+        {/* About */}
+        <SectionTitleRow title="About" />
+        <SpiritualCard style={styles.groupCard}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/settingsHelp" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="help-buoy-outline"
+              bg="#EEF0F7"
+              color={SPIRITUAL_COLORS.lightInk}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Help and feedback</Text>
+              <Text style={styles.rowSub}>Ask us, or report a problem</Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+
+          <View style={styles.divider} />
+
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/settingsHelp?section=legal" as any);
+            }}
+            style={styles.row}
+          >
+            <IconTile
+              icon="document-text-outline"
+              bg="#EEF0F7"
+              color={SPIRITUAL_COLORS.lightInk}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Privacy policy and terms</Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
+        </SpiritualCard>
+
+        {/* Log out Pill */}
+        <Pressable
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setLogoutSheetOpen(true);
+          }}
+          style={({ pressed }) => [styles.logoutPill, pressed && { opacity: 0.86 }]}
+        >
+          <Ionicons
+            name="log-out-outline"
+            size={19}
+            color={SPIRITUAL_COLORS.lightInk}
+          />
+          <Text style={styles.logoutText}>Log out</Text>
+        </Pressable>
+
+        {/* Delete account link */}
+        <Pressable
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            router.push("/settingsDeleteAccount" as any);
+          }}
+          hitSlop={10}
+          style={styles.deleteLinkWrap}
+        >
+          <Text style={styles.deleteLinkText}>Delete account</Text>
+        </Pressable>
+
+        <Text style={styles.versionText}>Version 1.0.0</Text>
       </ScrollView>
 
-      {/* Support Contact Edit Modal */}
+      {/* Exact "Log out?" Bottom Sheet */}
       <Modal
-        visible={contactModalOpen}
+        visible={logoutSheetOpen}
         transparent
-        animationType="fade"
-        onRequestClose={() => setContactModalOpen(false)}
+        animationType="none"
+        statusBarTranslucent
+        onRequestClose={() => setLogoutSheetOpen(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: t.card, borderColor: t.border }]}>
-            <Heading variant="title3">Support Contact</Heading>
-            <Caption variant="caption1" color={t.textMuted}>
-              Urge Mode dials this person automatically when you tap Call.
-            </Caption>
-            <View style={{ gap: spacing.xs }}>
-              <Caption variant="caption2" color={t.textSecondary}>Name</Caption>
-              <TextInput
-                value={contactNameDraft}
-                onChangeText={setContactNameDraft}
-                placeholder="Ramzan"
-                placeholderTextColor={t.textMuted}
-                style={[styles.modalInput, { backgroundColor: t.background, color: t.textPrimary, borderColor: t.border }]}
-              />
-            </View>
-            <View style={{ gap: spacing.xs }}>
-              <Caption variant="caption2" color={t.textSecondary}>Phone Number</Caption>
-              <TextInput
-                value={contactPhoneDraft}
-                onChangeText={setContactPhoneDraft}
-                placeholder="03217275747"
-                placeholderTextColor={t.textMuted}
-                keyboardType="phone-pad"
-                style={[styles.modalInput, { backgroundColor: t.background, color: t.textPrimary, borderColor: t.border }]}
-              />
-            </View>
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={() => setContactModalOpen(false)}
-                style={[styles.modalBtn, { backgroundColor: t.cardElevated }]}
-              >
-                <Body variant="subhead" color={t.textPrimary}>Cancel</Body>
-              </Pressable>
-              <Pressable
-                onPress={async () => {
-                  const saved = await saveSupportContact({
-                    name: contactNameDraft,
-                    phone: contactPhoneDraft,
-                  });
-                  setSupportContact(saved);
-                  setContactModalOpen(false);
-                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-                }}
-                style={[styles.modalBtn, { backgroundColor: t.accent }]}
-              >
-                <Body variant="subhead" color={t.textInverse} style={{ fontWeight: '700' }}>
-                  Save
-                </Body>
-              </Pressable>
-            </View>
-          </View>
-        </View>
+        <Animated.View entering={FadeIn.duration(160)} style={styles.backdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setLogoutSheetOpen(false)}
+          />
+          <Animated.View
+            entering={SlideInDown.springify().damping(22).stiffness(240)}
+            style={[
+              styles.logoutSheet,
+              { paddingBottom: Math.max(insets.bottom, 16) + 12 },
+            ]}
+          >
+            <View style={styles.handle} />
+            <Text style={styles.sheetTitle}>Log out?</Text>
+            <Text style={styles.sheetBody}>
+              Everything is backed up, {backupLabel.toLowerCase()}. Reminders and app limits stop until you log in again.
+            </Text>
+            <SpiritualButton
+              label="Stay logged in"
+              variant="violet"
+              onPress={() => setLogoutSheetOpen(false)}
+            />
+            <Pressable
+              onPress={() => void handleConfirmLogout()}
+              disabled={signingOut}
+              style={({ pressed }) => [
+                styles.confirmLogoutBtn,
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <Text style={styles.confirmLogoutText}>
+                {signingOut ? "Logging out..." : "Log out"}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        </Animated.View>
       </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing.xl,
-    paddingBottom: spacing.md,
+  root: {
+    flex: 1,
+    backgroundColor: SPIRITUAL_COLORS.lightBg,
   },
   content: {
-    padding: spacing.xl,
-    paddingBottom: spacing['5xl'],
-    gap: spacing.xl,
+    paddingHorizontal: 20,
+    paddingTop: 4,
+    gap: 14,
   },
-  sectionTitle: {
-    marginBottom: spacing.sm,
-    paddingHorizontal: spacing.xs,
-    fontWeight: '600',
-    letterSpacing: 1,
+  lookBar: {
+    flexDirection: "row",
+    backgroundColor: SPIRITUAL_COLORS.lightTrack,
+    borderRadius: 24,
+    padding: 4,
+    gap: 4,
+  },
+  lookItem: {
+    flex: 1,
+    height: 44,
+    borderRadius: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  lookItemActive: {
+    backgroundColor: "#FFFFFF",
+    ...SPIRITUAL_BTN_SHADOW,
+  },
+  lookText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: SPIRITUAL_COLORS.lightMuted,
+  },
+  groupCard: {
+    paddingVertical: 4,
+    paddingHorizontal: 16,
   },
   row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    paddingVertical: spacing.md,
+    minHeight: 64,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 13,
+    paddingVertical: 11,
   },
-  rowIcon: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
+  divider: {
+    height: 1,
+    backgroundColor: SPIRITUAL_COLORS.lightDivider,
   },
-  themePillsRow: {
-    flexDirection: 'row',
-    gap: spacing.md,
-    paddingTop: spacing.md,
+  rowTitle: {
+    fontSize: 15.5,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
   },
-  themePillBtn: {
+  rowSub: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: SPIRITUAL_COLORS.lightMuted,
+    marginTop: 2,
+    lineHeight: 18,
+  },
+  statusBadge: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  statusBadgeOn: {
+    backgroundColor: SPIRITUAL_COLORS.emeraldTint,
+  },
+  statusBadgeOff: {
+    backgroundColor: "#EEF0F7",
+  },
+  statusBadgeText: {
+    fontSize: 12.5,
+    fontWeight: "800",
+  },
+  logoutPill: {
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: "#E7EAF2",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    marginTop: 6,
+  },
+  logoutText: {
+    fontSize: 15.5,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
+  },
+  deleteLinkWrap: {
+    alignItems: "center",
+    paddingVertical: 8,
+  },
+  deleteLinkText: {
+    fontSize: 14.5,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.coral,
+  },
+  versionText: {
+    textAlign: "center",
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: SPIRITUAL_COLORS.lightMuted,
+    marginBottom: 8,
+  },
+  backdrop: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.xs,
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.md,
-    borderWidth: 1,
+    backgroundColor: "rgba(18, 24, 38, 0.56)",
+    justifyContent: "flex-end",
   },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: spacing.xl,
+  logoutSheet: {
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 30,
+    borderTopRightRadius: 30,
+    paddingHorizontal: 22,
+    paddingTop: 12,
+    gap: 14,
   },
-  modalCard: {
-    width: '100%',
-    borderRadius: radius.xl,
-    borderWidth: 1,
-    padding: spacing.xl,
-    gap: spacing.md,
+  handle: {
+    width: 44,
+    height: 4.5,
+    borderRadius: 3,
+    backgroundColor: "#9BA3B7",
+    alignSelf: "center",
   },
-  modalInput: {
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm + 2,
-    fontSize: 15,
+  sheetTitle: {
+    fontSize: 22,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
+    letterSpacing: -0.4,
   },
-  modalActions: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginTop: spacing.xs,
+  sheetBody: {
+    fontSize: 14,
+    lineHeight: 21,
+    fontWeight: "500",
+    color: SPIRITUAL_COLORS.lightMuted,
+    marginBottom: 4,
   },
-  modalBtn: {
-    flex: 1,
-    paddingVertical: spacing.md,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
+  confirmLogoutBtn: {
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: "#EEF0F7",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  confirmLogoutText: {
+    fontSize: 15.5,
+    fontWeight: "800",
+    color: SPIRITUAL_COLORS.lightInk,
   },
 });

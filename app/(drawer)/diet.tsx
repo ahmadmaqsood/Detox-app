@@ -19,6 +19,7 @@ import { HealthHeader } from "@/components/health/HealthPrimitives";
 import { todayISO } from "@/lib/dateUtils";
 import { parseMealWithAi } from "@/lib/health/aiMealParser";
 import { computeItemMacros, sumMealTotals, sumSlotItems } from "@/lib/health/calculations";
+import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
 import {
   addWaterLog,
@@ -38,6 +39,7 @@ import {
 import { HEALTH_COLORS } from "@/lib/health/healthTheme";
 import type {
   DailyTargets,
+  DishVisualKind,
   FoodItem,
   HealthProfile,
   MealParseDraft,
@@ -67,6 +69,7 @@ export default function DietScreen() {
   const [addOpen, setAddOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanLabel, setScanLabel] = useState("Reading your meal...");
+  const [scanKind, setScanKind] = useState<DishVisualKind>("plate");
   const [draft, setDraft] = useState<MealParseDraft | null>(null);
   const [loggedInfo, setLoggedInfo] = useState<{
     title: string;
@@ -75,6 +78,7 @@ export default function DietScreen() {
     carbsG: number;
     fatG: number;
     totalEaten: number;
+    dishVisual: DishVisualKind;
   } | null>(null);
 
   const scanAbortRef = useRef<AbortController | null>(null);
@@ -163,11 +167,13 @@ export default function DietScreen() {
     });
     const tot = sumMealTotals(items.length > 0 ? items : []);
     const fallbackSum = sumSlotItems(slot.items);
+    const mealTitle = slot.items.map((i) => i.name).slice(0, 2).join(" & ") || slot.name;
+    const visual = slot.dishVisual ?? resolveDishVisual(mealTitle, items);
     const meal: MealRecord = {
       id: makeId("meal"),
       slotId: slot.id,
       slotName: slot.name,
-      title: slot.items.map((i) => i.name).slice(0, 2).join(" & ") || slot.name,
+      title: mealTitle,
       eatenAt: nowIso,
       localDate: day,
       source: "plan",
@@ -177,12 +183,13 @@ export default function DietScreen() {
       carbsG: tot.carbsG || fallbackSum.carbsG,
       fatG: tot.fatG || fallbackSum.fatG,
       items,
+      dishVisual: visual,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
     await saveMealRecord(meal);
     void rebuildHealthNotifications();
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
     setLoggedInfo({
       title: meal.title,
       kcal: meal.kcal,
@@ -190,6 +197,7 @@ export default function DietScreen() {
       carbsG: meal.carbsG,
       fatG: meal.fatG,
       totalEaten: eatenKcal + meal.kcal,
+      dishVisual: visual,
     });
     await load();
   };
@@ -197,6 +205,7 @@ export default function DietScreen() {
   const handleReadWithAi = async (text: string, source: "text" | "photo") => {
     setAddOpen(false);
     setScanLabel("Reading your meal with Qwen AI...");
+    setScanKind(resolveDishVisual(text));
     setScanning(true);
     const ctrl = new AbortController();
     scanAbortRef.current = ctrl;
@@ -259,8 +268,10 @@ export default function DietScreen() {
     payload: Omit<MealRecord, "id" | "createdAt" | "updatedAt">,
   ) => {
     const nowIso = new Date().toISOString();
+    const visual = payload.dishVisual ?? resolveDishVisual(payload.title, payload.items);
     const record: MealRecord = {
       ...payload,
+      dishVisual: visual,
       id: makeId("meal"),
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -275,6 +286,7 @@ export default function DietScreen() {
       carbsG: record.carbsG,
       fatG: record.fatG,
       totalEaten: eatenKcal + record.kcal,
+      dishVisual: visual,
     });
     await load();
   };
@@ -369,6 +381,7 @@ export default function DietScreen() {
       <MealScanOverlay
         visible={scanning}
         label={scanLabel}
+        dishKind={scanKind}
         onCancel={() => {
           scanAbortRef.current?.abort();
           setScanning(false);
@@ -394,6 +407,7 @@ export default function DietScreen() {
         targetKcal={targets.kcal}
         totalEaten={loggedInfo?.totalEaten ?? eatenKcal}
         title={loggedInfo?.title ?? "Meal"}
+        dishVisual={loggedInfo?.dishVisual}
         onDone={() => setLoggedInfo(null)}
       />
     </View>

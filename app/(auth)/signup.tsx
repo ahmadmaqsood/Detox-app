@@ -1,239 +1,343 @@
-import { useCallback, useState } from "react";
+/**
+ * Sign up Screen ("Save your plan")
+ * - Back button + Smiling Avatar
+ * - First name, Email, Password with live "8 characters" & "1 number" rule pills
+ * - Creates Firebase Auth user, sends email verification link, writes users/{uid},
+ *   syncs onboarding profile + 3 starter habits, and opens "You're in" celebration screen.
+ */
+
+import * as Haptics from "expo-haptics";
+import { Link, useRouter } from "expo-router";
+import React, { useCallback, useMemo, useState } from "react";
 import {
-  ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
-  TextInput,
+  Text,
   View,
 } from "react-native";
-import { Link, useRouter } from "expo-router";
-import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Card } from "@/components/Card";
-import { PlatformSymbol } from "@/components/PlatformSymbol";
-import { Body, Caption, Heading } from "@/components/Typography";
-import { createUserProfile } from "@/lib/firestoreDatabase";
-import { signUpWithEmail } from "@/lib/firebase";
-import { useAppTheme } from "@/theme";
-import { radius, spacing } from "@/theme/spacing";
-
-function mapAuthError(e: unknown): string {
-  const code = (e as { code?: string })?.code;
-  switch (code) {
-    case "auth/invalid-email":
-      return "That email doesn’t look valid.";
-    case "auth/email-already-in-use":
-      return "An account already exists for this email. Sign in instead.";
-    case "auth/weak-password":
-      return "Choose a stronger password (at least 6 characters).";
-    case "auth/operation-not-allowed":
-      return "Email/password sign-in isn’t enabled in Firebase Console.";
-    default:
-      return "Couldn’t create account. Try again.";
-  }
-}
+import { AuthAvatar } from "@/components/auth/AuthIllustrations";
+import {
+  AUTH_COLORS,
+  AuthBackButton,
+  AuthInput,
+  MintPrimaryButton,
+  PasswordRulePills,
+} from "@/components/auth/AuthPrimitives";
+import {
+  mapSignupError,
+  performEmailSignup,
+  performGoogleSignIn,
+  validatePasswordRules,
+} from "@/lib/auth/authService";
+import { SPIRITUAL_CARD_SHADOW } from "@/lib/spiritual/spiritualTheme";
 
 export default function SignupScreen() {
-  const t = useAppTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+
   const [firstName, setFirstName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const pwRules = useMemo(() => validatePasswordRules(password), [password]);
 
   const onSubmit = useCallback(async () => {
     setError(null);
     if (!firstName.trim()) {
-      setError("Please enter your first name.");
+      setError("Please tell us what to call you.");
       return;
     }
-    if (!email.trim() || !password) {
-      setError("Enter email and password.");
+    if (!email.trim() || !email.includes("@")) {
+      setError("Please enter a valid email address.");
       return;
     }
-    if (password !== confirm) {
-      setError("Passwords don’t match.");
+    if (!pwRules.isValid) {
+      setError("Use at least 8 characters and 1 number for your password.");
       return;
     }
-    if (password.length < 6) {
-      setError("Password should be at least 6 characters.");
-      return;
-    }
+
     setBusy(true);
     try {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      const cred = await signUpWithEmail(email, password);
-      if (cred?.user) {
-        await createUserProfile(cred.user.uid, {
-          firstName: firstName.trim(),
-          email: email.trim().toLowerCase(),
-          password: password,
-        });
-      }
-      router.replace("/(drawer)/(tabs)/today");
+      const res = await performEmailSignup(firstName, email, password);
+      void Haptics.notificationAsync(
+        Haptics.NotificationFeedbackType.Success,
+      ).catch(() => {});
+      router.replace({
+        pathname: "/(auth)/account-created" as any,
+        params: {
+          email: res.email,
+          verificationSent: res.verificationSent ? "1" : "0",
+        },
+      });
     } catch (e) {
-      setError(mapAuthError(e));
+      setError(mapSignupError(e));
+      void Haptics.notificationAsync(
+        Haptics.NotificationFeedbackType.Error,
+      ).catch(() => {});
     } finally {
       setBusy(false);
     }
-  }, [firstName, email, password, confirm, router]);
+  }, [firstName, email, password, pwRules.isValid, router]);
+
+  const onGooglePress = useCallback(async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await performGoogleSignIn();
+      if (res.status === "ok") {
+        router.replace({
+          pathname: "/(auth)/account-created" as any,
+          params: { email: res.email ?? "", verificationSent: "0" },
+        });
+      } else {
+        Alert.alert(
+          "Google Sign-In",
+          "Google OAuth requires a native dev build with your Google client IDs. Create your account with email & password right now.",
+        );
+      }
+    } catch {
+      setError("Google sign-up was cancelled or unavailable.");
+    } finally {
+      setBusy(false);
+    }
+  }, [router]);
 
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: t.background }}
+      style={styles.root}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
+      <StatusBar barStyle="dark-content" />
       <ScrollView
         contentContainerStyle={[
           styles.scroll,
-          { paddingTop: insets.top + spacing.xl, paddingBottom: insets.bottom + spacing.xl },
+          {
+            paddingTop: Math.max(insets.top, 14) + 8,
+            paddingBottom: Math.max(insets.bottom, 16) + 16,
+          },
         ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <Pressable onPress={() => router.back()} hitSlop={12} style={styles.back}>
-          <PlatformSymbol ios="chevron.left" material="arrow-back" tintColor={t.textPrimary} size={22} />
-        </Pressable>
+        <View style={styles.topRow}>
+          <AuthBackButton onPress={() => router.back()} />
+        </View>
 
-        <Heading variant="title1" style={styles.title}>
-          Create account
-        </Heading>
-        <Body variant="body" color={t.textSecondary} style={styles.sub}>
-          Your habits and progress are stored under this account.
-        </Body>
+        <View style={styles.hero}>
+          <AuthAvatar mood="happy" size={88} />
+          <Text style={styles.title}>Save your plan</Text>
+          <Text style={styles.subtitle}>
+            One account, so you never lose a day.
+          </Text>
+        </View>
 
-        <Card style={[styles.card, { backgroundColor: t.card }]}>
-          <Caption variant="caption2" color={t.textMuted} style={styles.label}>
-            First name
-          </Caption>
-          <TextInput
+        <View style={styles.form}>
+          <AuthInput
+            label="First name"
             value={firstName}
-            onChangeText={setFirstName}
+            onChangeText={(v) => {
+              setFirstName(v);
+              if (error) setError(null);
+            }}
+            placeholder="What should we call you?"
             autoCapitalize="words"
-            autoCorrect={false}
-            placeholder="John"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { color: t.textPrimary, borderColor: t.border }]}
+            returnKeyType="next"
           />
-          <Caption variant="caption2" color={t.textMuted} style={[styles.label, styles.labelSp]}>
-            Email
-          </Caption>
-          <TextInput
+
+          <AuthInput
+            label="Email"
             value={email}
-            onChangeText={setEmail}
-            autoCapitalize="none"
-            autoCorrect={false}
+            onChangeText={(v) => {
+              setEmail(v);
+              if (error) setError(null);
+            }}
+            placeholder="name@example.com"
             keyboardType="email-address"
-            placeholder="you@example.com"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { color: t.textPrimary, borderColor: t.border }]}
+            returnKeyType="next"
           />
-          <Caption variant="caption2" color={t.textMuted} style={[styles.label, styles.labelSp]}>
-            Password
-          </Caption>
-          <TextInput
+
+          <AuthInput
+            label="Password"
             value={password}
-            onChangeText={setPassword}
-            secureTextEntry
-            placeholder="At least 6 characters"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { color: t.textPrimary, borderColor: t.border }]}
+            onChangeText={(v) => {
+              setPassword(v);
+              if (error) setError(null);
+            }}
+            placeholder="Make one up"
+            secureTextEntry={!showPassword}
+            showPasswordToggle
+            passwordVisible={showPassword}
+            onTogglePassword={() => setShowPassword((s) => !s)}
+            returnKeyType="done"
+            onSubmitEditing={onSubmit}
           />
-          <Caption variant="caption2" color={t.textMuted} style={[styles.label, styles.labelSp]}>
-            Confirm password
-          </Caption>
-          <TextInput
-            value={confirm}
-            onChangeText={setConfirm}
-            secureTextEntry
-            placeholder="Repeat password"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { color: t.textPrimary, borderColor: t.border }]}
+
+          <PasswordRulePills
+            hasMinLength={pwRules.hasMinLength}
+            hasNumber={pwRules.hasNumber}
           />
-          {error ? (
-            <Caption variant="caption1" style={{ color: t.warning, marginTop: spacing.sm }}>
-              {error}
-            </Caption>
-          ) : null}
+
+          {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+          <View style={{ marginTop: 4 }}>
+            <MintPrimaryButton
+              title="Create my account"
+              onPress={onSubmit}
+              loading={busy}
+            />
+          </View>
+
+          <View style={styles.dividerRow}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>or</Text>
+            <View style={styles.dividerLine} />
+          </View>
 
           <Pressable
-            onPress={onSubmit}
+            onPress={onGooglePress}
             disabled={busy}
-            style={[styles.primaryBtn, { backgroundColor: t.accent, opacity: busy ? 0.7 : 1 }]}
+            style={({ pressed }) => [
+              styles.googleBtn,
+              pressed && { opacity: 0.85 },
+            ]}
           >
-            {busy ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Body variant="bodyMedium" style={{ color: "#fff", fontWeight: "700" }}>
-                Sign up
-              </Body>
-            )}
+            <Text style={styles.googleBtnText}>Continue with Google</Text>
           </Pressable>
 
+          <Text style={styles.termsText}>
+            Your urges and notes stay private. By joining you agree to the{" "}
+            <Text
+              style={styles.termsLink}
+              onPress={() =>
+                Alert.alert(
+                  "Terms & Privacy",
+                  "Your urges, notes, and habits stay strictly private to your account. We never sell or share your personal recovery data.",
+                )
+              }
+            >
+              terms and privacy policy
+            </Text>
+            .
+          </Text>
+        </View>
+
+        <View style={styles.bottomRow}>
+          <Text style={styles.bottomMuted}>Have an account? </Text>
           <Link href="/(auth)/login" asChild>
-            <Pressable style={styles.linkRow}>
-              <Caption variant="caption1" color={t.accent}>
-                Already have an account? Sign in
-              </Caption>
+            <Pressable hitSlop={8}>
+              <Text style={styles.bottomLink}>Log in</Text>
             </Pressable>
           </Link>
-        </Card>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    paddingHorizontal: spacing.xl,
-    gap: spacing.md,
+  root: {
+    flex: 1,
+    backgroundColor: AUTH_COLORS.bg,
   },
-  back: {
-    alignSelf: "flex-start",
-    marginBottom: spacing.sm,
+  scroll: {
+    flexGrow: 1,
+    paddingHorizontal: 22,
+    justifyContent: "space-between",
+  },
+  topRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  hero: {
+    alignItems: "center",
+    marginTop: -6,
+    marginBottom: 18,
   },
   title: {
-    marginTop: spacing.sm,
+    marginTop: 14,
+    fontSize: 29,
+    fontWeight: "800",
+    color: AUTH_COLORS.ink,
+    letterSpacing: -0.6,
   },
-  sub: {
-    marginBottom: spacing.lg,
+  subtitle: {
+    marginTop: 5,
+    fontSize: 14.5,
+    color: AUTH_COLORS.muted,
+    fontWeight: "500",
   },
-  card: {
-    padding: spacing.xl,
-    borderRadius: radius.xl,
-    gap: spacing.xs,
+  form: {
+    gap: 12,
   },
-  label: {
+  errorText: {
+    fontSize: 13,
     fontWeight: "600",
+    color: AUTH_COLORS.error,
   },
-  labelSp: {
-    marginTop: spacing.md,
+  dividerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginVertical: 2,
   },
-  input: {
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: Platform.OS === "ios" ? spacing.md : spacing.sm,
-    marginTop: spacing.xs,
-    fontSize: 16,
+  dividerLine: {
+    flex: 1,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "#CBD5E1",
   },
-  primaryBtn: {
-    marginTop: spacing.lg,
-    paddingVertical: spacing.md,
-    borderRadius: radius.lg,
+  dividerText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: AUTH_COLORS.muted,
+  },
+  googleBtn: {
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
-    minHeight: 48,
+    ...SPIRITUAL_CARD_SHADOW,
   },
-  linkRow: {
-    marginTop: spacing.lg,
+  googleBtnText: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: AUTH_COLORS.ink,
+  },
+  termsText: {
+    marginTop: 4,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: AUTH_COLORS.muted,
+    textAlign: "center",
+  },
+  termsLink: {
+    color: AUTH_COLORS.violet,
+    fontWeight: "700",
+  },
+  bottomRow: {
+    flexDirection: "row",
+    justifyContent: "center",
     alignItems: "center",
+    marginTop: 22,
+  },
+  bottomMuted: {
+    fontSize: 14,
+    color: AUTH_COLORS.muted,
+    fontWeight: "500",
+  },
+  bottomLink: {
+    fontSize: 14,
+    color: AUTH_COLORS.violet,
+    fontWeight: "700",
   },
 });

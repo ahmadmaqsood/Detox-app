@@ -8,6 +8,7 @@ import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
 import { SleeperFigure } from "@/components/health/figures/SleeperFigure";
 import { DarkStageBg } from "@/components/health/HealthPrimitives";
+import { todayISO } from "@/lib/dateUtils";
 import { SHORT_SLEEP_THRESHOLD_MIN } from "@/lib/health/calculations";
 import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
 import {
@@ -166,11 +167,12 @@ export default function FitSleepScreen() {
       (((morningDraft.upMin % 1440) + 1440) % 1440) % 60,
     );
     const sleptDate = new Date(wokeDate.getTime() - morningDurationMin * 60_000);
+    const wakeLocalIso = `${wokeDate.getFullYear()}-${String(wokeDate.getMonth() + 1).padStart(2, "0")}-${String(wokeDate.getDate()).padStart(2, "0")}`;
     const entry: SleepLog = {
       id: morningDraft.id || makeId("sleep"),
       sleptAt: sleptDate.toISOString(),
       wokeAt: wokeDate.toISOString(),
-      wakeDate: wokeDate.toISOString().slice(0, 10),
+      wakeDate: wakeLocalIso,
       plannedWakeTime: formatClockHHMM(wakeMin),
       durationMin: morningDurationMin,
       feel: morningDraft.feel,
@@ -186,7 +188,7 @@ export default function FitSleepScreen() {
   // ─── Screen 6: Waking up (`SleepMorning.dc.html`) ───────────
   if (morningDraft) {
     const todayHours = morningDurationMin / 60;
-    const todayLetter = weekdayLetter(new Date().toISOString().slice(0, 10));
+    const todayLetter = weekdayLetter(todayISO());
     const bars = [
       ...recent.map((s) => ({
         key: s.id,

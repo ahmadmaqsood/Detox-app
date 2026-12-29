@@ -35,11 +35,12 @@ function polar(cx: number, cy: number, r: number, angleDeg: number) {
   return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
 }
 
-function arc(cx: number, cy: number, r: number, s: number, e: number) {
-  const start = polar(cx, cy, r, e);
-  const end = polar(cx, cy, r, s);
-  const large = e - s <= 180 ? "0" : "1";
-  return `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} A ${r} ${r} 0 ${large} 0 ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
+function arc(cx: number, cy: number, r: number, startDeg: number, endDeg: number) {
+  const sweep = Math.max(2, endDeg - startDeg);
+  const start = polar(cx, cy, r, startDeg);
+  const end = polar(cx, cy, r, startDeg + sweep);
+  const large = sweep > 180 ? "1" : "0";
+  return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
 export function DietSetupView({
@@ -50,9 +51,9 @@ export function DietSetupView({
   onSave: (profile: HealthProfile) => Promise<void>;
 }) {
   const [sex, setSex] = useState<BiologicalSex>(initial?.sex ?? "male");
-  const [age, setAge] = useState<number>(initial?.age ?? 24);
+  const [age, setAge] = useState<number>(initial?.age ?? 25);
   const [heightCm, setHeightCm] = useState<number>(initial?.heightCm ?? 175);
-  const [weightKg, setWeightKg] = useState<number>(initial?.currentWeightKg ?? 74.7);
+  const [weightKg, setWeightKg] = useState<number>(initial?.currentWeightKg ?? 75);
   const [goalKg, setGoalKg] = useState<number>(initial?.goalKg ?? 70);
   const [activity, setActivity] = useState<ActivityLevel>(initial?.activity ?? "light");
   const [goalType, setGoalType] = useState<WeightGoalType>(initial?.goalType ?? "lose");
@@ -76,15 +77,28 @@ export function DietSetupView({
     [sex, age, heightCm, weightKg, activity, goalType, pace, goalKg],
   );
 
-  // Macro donut ring proportions
+  // Macro donut ring proportions (cap-aware angular trim so rounded caps stay cleanly separated)
+  const RING_SIZE = 112;
+  const RING_CENTER = RING_SIZE / 2;
+  const RING_R = 45;
+  const RING_STROKE = 13;
+  const capOverhangDeg = ((RING_STROKE / 2) / RING_R) * (180 / Math.PI);
+  const visualGapDeg = (4.4 / RING_R) * (180 / Math.PI); // ~4.4px crisp indigo gap between round caps
+  const halfTrimDeg = capOverhangDeg + visualGapDeg / 2;
+
   const pKcal = preview.proteinG * 4;
   const cKcal = preview.carbsG * 4;
   const fKcal = preview.fatG * 9;
   const totalMacroKcal = Math.max(1, pKcal + cKcal + fKcal);
-  const pEnd = (pKcal / totalMacroKcal) * 360 - 5;
-  const cStart = (pKcal / totalMacroKcal) * 360 + 5;
-  const cEnd = ((pKcal + cKcal) / totalMacroKcal) * 360 - 5;
-  const fStart = ((pKcal + cKcal) / totalMacroKcal) * 360 + 5;
+  const pDeg = (pKcal / totalMacroKcal) * 360;
+  const cDeg = (cKcal / totalMacroKcal) * 360;
+
+  const pStart = halfTrimDeg;
+  const pEnd = Math.max(pStart + 4, pDeg - halfTrimDeg);
+  const cStart = pDeg + halfTrimDeg;
+  const cEnd = Math.max(cStart + 4, pDeg + cDeg - halfTrimDeg);
+  const fStart = pDeg + cDeg + halfTrimDeg;
+  const fEnd = Math.max(fStart + 4, 360 - halfTrimDeg);
 
   // Projected goal date
   const goalDateLabel = useMemo(() => {
@@ -159,10 +173,28 @@ export function DietSetupView({
             <Text style={styles.heroSmall}>calories a day</Text>
           </View>
 
-          <Svg width={94} height={94} viewBox="0 0 94 94">
-            <Path d={arc(47, 47, 36, 4, pEnd)} stroke={HEALTH_COLORS.protein} strokeWidth={11} strokeLinecap="round" fill="none" />
-            <Path d={arc(47, 47, 36, cStart, cEnd)} stroke={HEALTH_COLORS.carbs} strokeWidth={11} strokeLinecap="round" fill="none" />
-            <Path d={arc(47, 47, 36, fStart, 356)} stroke={HEALTH_COLORS.fat} strokeWidth={11} strokeLinecap="round" fill="none" />
+          <Svg width={RING_SIZE} height={RING_SIZE} viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}>
+            <Path
+              d={arc(RING_CENTER, RING_CENTER, RING_R, pStart, pEnd)}
+              stroke={HEALTH_COLORS.protein}
+              strokeWidth={RING_STROKE}
+              strokeLinecap="round"
+              fill="none"
+            />
+            <Path
+              d={arc(RING_CENTER, RING_CENTER, RING_R, cStart, cEnd)}
+              stroke={HEALTH_COLORS.carbs}
+              strokeWidth={RING_STROKE}
+              strokeLinecap="round"
+              fill="none"
+            />
+            <Path
+              d={arc(RING_CENTER, RING_CENTER, RING_R, fStart, fEnd)}
+              stroke={HEALTH_COLORS.fat}
+              strokeWidth={RING_STROKE}
+              strokeLinecap="round"
+              fill="none"
+            />
           </Svg>
         </View>
 
@@ -372,10 +404,10 @@ const styles = StyleSheet.create({
   },
   heroCard: {
     backgroundColor: HEALTH_COLORS.primary,
-    borderRadius: HEALTH_RADIUS.hero,
-    paddingHorizontal: 20,
-    paddingVertical: 18,
-    gap: 14,
+    borderRadius: 28,
+    paddingHorizontal: 22,
+    paddingVertical: 20,
+    gap: 16,
   },
   heroTopRow: {
     flexDirection: "row",
@@ -383,32 +415,32 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   heroSmall: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: "600",
-    color: "rgba(255,255,255,0.88)",
+    color: "rgba(255,255,255,0.9)",
   },
   heroKcal: {
-    fontSize: 52,
-    lineHeight: 56,
+    fontSize: 54,
+    lineHeight: 58,
     fontWeight: "800",
-    letterSpacing: -2,
+    letterSpacing: -2.2,
     color: "#FFFFFF",
     fontVariant: ["tabular-nums"],
   },
   macroRow: {
     flexDirection: "row",
-    gap: 8,
+    gap: 9,
   },
   macroPill: {
     flex: 1,
-    backgroundColor: "rgba(255,255,255,0.15)",
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    gap: 2,
+    backgroundColor: "rgba(255,255,255,0.14)",
+    borderRadius: 18,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    gap: 3,
   },
   macroVal: {
-    fontSize: 15.5,
+    fontSize: 17,
     fontWeight: "800",
     color: "#FFFFFF",
     fontVariant: ["tabular-nums"],
@@ -416,7 +448,7 @@ const styles = StyleSheet.create({
   macroLblRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
+    gap: 6,
   },
   dot: {
     width: 8,
@@ -424,14 +456,14 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   macroLbl: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: "600",
     color: "rgba(255,255,255,0.92)",
   },
   heroFoot: {
-    fontSize: 13.5,
-    fontWeight: "600",
-    color: "rgba(255,255,255,0.94)",
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#FFFFFF",
   },
   stepperCard: {
     backgroundColor: "#FFFFFF",

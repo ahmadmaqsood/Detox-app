@@ -62,13 +62,20 @@ export interface FoodItem {
 }
 
 export type DishVisualKind =
-  | "oats"
-  | "rice_daal"
+  | "tea"
   | "coffee"
-  | "banana"
-  | "chicken_roti"
   | "biryani"
   | "eggs"
+  | "banana"
+  | "apple"
+  | "orange"
+  | "strawberry"
+  | "mango"
+  | "oats"
+  | "rice_daal"
+  | "chicken_roti"
+  | "pudding"
+  | "pasta"
   | "plate";
 
 export interface MealSlotItem {
@@ -132,6 +139,7 @@ export interface MealRecord {
   carbsG: number;
   fatG: number;
   items: MealItemRecord[];
+  dishVisual?: DishVisualKind;
   createdAt: string;
   updatedAt: string;
 }

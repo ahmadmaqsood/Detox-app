@@ -1,12 +1,11 @@
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
 import { subscribeAuth } from '@/lib/firebase';
 import { getMode, setMode as persistMode } from '@/lib/firestoreDatabase';
 import type { Mode } from '@/lib/types';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 
 export const STANDARD_MODES: { label: string; value: Mode; icon: string }[] = [
-  { label: 'Home', value: 'home', icon: 'home-outline' },
   { label: 'Hostel', value: 'hostel', icon: 'business-outline' },
-  { label: 'Office', value: 'office', icon: 'briefcase-outline' },
+  { label: 'Home', value: 'home', icon: 'home-outline' },
   { label: 'Travel', value: 'travel', icon: 'airplane-outline' },
 ];
 
@@ -18,7 +17,7 @@ interface ModeContextValue {
 
 const ModeContext = createContext<ModeContextValue>({
   mode: 'hostel',
-  setMode: async () => {},
+  setMode: async () => { },
   ready: false,
 });
 

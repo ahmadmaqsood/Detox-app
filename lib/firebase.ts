@@ -4,10 +4,15 @@ import { getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
   createUserWithEmailAndPassword,
   getAuth,
+  GoogleAuthProvider,
   onAuthStateChanged,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
+  updatePassword,
+  updateProfile,
   type Auth,
   type User
 } from "firebase/auth";
@@ -142,4 +147,33 @@ export async function sendPasswordReset(email: string): Promise<void> {
   const auth = getFirebaseAuth();
   if (!auth) throw new Error("Firebase Auth unavailable.");
   await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function updateFirebaseDisplayName(
+  user: User,
+  displayName: string,
+): Promise<void> {
+  await updateProfile(user, { displayName: displayName.trim() }).catch(() => {});
+}
+
+export async function sendUserEmailVerification(user: User): Promise<void> {
+  await sendEmailVerification(user).catch(() => {});
+}
+
+export async function updateSignedInPassword(newPassword: string): Promise<boolean> {
+  const user = getCurrentFirebaseUser();
+  if (!user) return false;
+  await updatePassword(user, newPassword);
+  return true;
+}
+
+export async function signInWithGoogleWeb(): Promise<User | null> {
+  const auth = getFirebaseAuth();
+  if (!auth) throw new Error("Firebase Auth unavailable.");
+  if (Platform.OS !== "web") {
+    throw new Error("NATIVE_GOOGLE_OAUTH_REQUIRED");
+  }
+  const provider = new GoogleAuthProvider();
+  const cred = await signInWithPopup(auth, provider);
+  return cred.user;
 }

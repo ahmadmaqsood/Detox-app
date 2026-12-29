@@ -125,7 +125,7 @@ export default function HealthCoachReportScreen() {
 
     setStats({
       calDays: calOk,
-      totalDays: Math.max(activeCalDays.length, snapshots.length),
+      totalDays: activeCalDays.length,
       workouts: windowWorkouts,
       deltaKg: delta,
       sinceShort,
@@ -158,7 +158,10 @@ export default function HealthCoachReportScreen() {
 
   const weeklyGoalText = useMemo(() => {
     const first = insights[0];
-    if (!first || first.id === "sleep_calories" || first.id === "sleep_steps") {
+    if (!first) {
+      return "Log your meals, water, steps, and sleep for 3+ days to set a personal weekly goal";
+    }
+    if (first.id === "sleep_calories" || first.id === "sleep_steps") {
       return "In bed by 11:15 PM, five nights out of seven";
     }
     if (first.id === "rest_day_protein" || first.id === "plan_protein_gap") {
@@ -174,7 +177,7 @@ export default function HealthCoachReportScreen() {
   }, [insights, proteinTargetG]);
 
   const handleToggleAction = async (ins: CoachInsight) => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
     const alreadyOn = appliedActions.includes(ins.id);
 
     if (ins.actionType === "fix_plan_protein") {
@@ -216,18 +219,18 @@ export default function HealthCoachReportScreen() {
         const withoutBoost = lunch.items.filter((i) => i.foodId !== eggId);
         const nextItems = enable
           ? [
-              ...withoutBoost,
-              {
-                id: eggId,
-                foodId: eggId,
-                name: "Boiled eggs (rest-day boost)",
-                grams: 100,
-                kcalPer100g: 155,
-                proteinPer100g: 13,
-                carbsPer100g: 1.1,
-                fatPer100g: 11,
-              },
-            ]
+            ...withoutBoost,
+            {
+              id: eggId,
+              foodId: eggId,
+              name: "Boiled eggs (rest-day boost)",
+              grams: 100,
+              kcalPer100g: 155,
+              proteinPer100g: 13,
+              carbsPer100g: 1.1,
+              fatPer100g: 11,
+            },
+          ]
           : withoutBoost;
         await saveMealSlot({ ...lunch, items: nextItems });
         void rebuildHealthNotifications();
@@ -259,7 +262,7 @@ export default function HealthCoachReportScreen() {
   };
 
   const handleSeeMyDays = () => {
-    Haptics.selectionAsync().catch(() => {});
+    Haptics.selectionAsync().catch(() => { });
     router.push({
       pathname: "/healthTrends",
       params: {
@@ -305,9 +308,11 @@ export default function HealthCoachReportScreen() {
         <View style={styles.statsRow}>
           <View style={styles.mintStat}>
             <Text style={styles.statVal}>
-              {stats.calDays} of {stats.totalDays}
+              {stats.totalDays > 0 ? `${stats.calDays} of ${stats.totalDays}` : "0 days"}
             </Text>
-            <Text style={styles.statLbl}>days on calories</Text>
+            <Text style={styles.statLbl}>
+              {stats.totalDays > 0 ? "days on calories" : "logged so far"}
+            </Text>
           </View>
           <View style={styles.mintStat}>
             <Text style={styles.statVal}>{stats.workouts}</Text>

@@ -124,29 +124,41 @@ export default function HealthRemindersScreen() {
 
           <View style={styles.headerDivider} />
 
-          {mealSlots.map((slot, idx) => (
-            <View
-              key={slot.id}
-              style={[
-                styles.row,
-                idx < mealSlots.length - 1 && styles.rowDivider,
-              ]}
+          {mealSlots.length === 0 ? (
+            <Pressable
+              onPress={() => router.push("/dietPlan" as any)}
+              style={styles.row}
             >
-              <Text
-                style={[styles.rowTitle, !slot.alarm && styles.rowDim]}
-                numberOfLines={1}
-              >
-                {formatMealRowLabel(slot)}
+              <Text style={[styles.rowTitle, { color: "#5c6475" }]}>
+                No meal times set yet — add in Meal plan
               </Text>
-              <Text style={styles.rowTime}>{format12Hour(slot.localTime)}</Text>
-              <Switch
-                value={slot.alarm}
-                onValueChange={(v) => void toggleMealSlotAlarm(slot, v)}
-                trackColor={{ false: "#b4bac9", true: "#069166" }}
-                thumbColor="#ffffff"
-              />
-            </View>
-          ))}
+              <Ionicons name="chevron-forward" size={18} color="#5c6475" />
+            </Pressable>
+          ) : (
+            mealSlots.map((slot, idx) => (
+              <View
+                key={slot.id}
+                style={[
+                  styles.row,
+                  idx < mealSlots.length - 1 && styles.rowDivider,
+                ]}
+              >
+                <Text
+                  style={[styles.rowTitle, !slot.alarm && styles.rowDim]}
+                  numberOfLines={1}
+                >
+                  {formatMealRowLabel(slot)}
+                </Text>
+                <Text style={styles.rowTime}>{format12Hour(slot.localTime)}</Text>
+                <Switch
+                  value={slot.alarm}
+                  onValueChange={(v) => void toggleMealSlotAlarm(slot, v)}
+                  trackColor={{ false: "#b4bac9", true: "#069166" }}
+                  thumbColor="#ffffff"
+                />
+              </View>
+            ))
+          )}
         </View>
 
         {/* Card 2: Water */}

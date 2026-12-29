@@ -1,77 +1,72 @@
-import { useCallback, useState } from "react";
+/**
+ * Forgot Password Step 1 · Email ("Forgot your password?")
+ * - Back button + Smiling Avatar
+ * - Email input
+ * - Discreet privacy banner ("The email only says 'Your code'. It never mentions urges or habits.")
+ * - Bottom sticky Mint CTA ("Send me a code") → saves 6-digit OTP in Firestore, emails discreet code,
+ *   and pushes to Step 2 (`/(auth)/verify-code`).
+ */
+
+import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import { useRouter } from "expo-router";
+import React, { useCallback, useState } from "react";
 import {
-  ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
-  Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
-  TextInput,
+  Text,
   View,
 } from "react-native";
-import { Link, useRouter } from "expo-router";
-import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Card } from "@/components/Card";
-import { PlatformSymbol } from "@/components/PlatformSymbol";
-import { Body, Caption, Heading } from "@/components/Typography";
-import { generateOtp, sendOtpEmail } from "@/lib/emailService";
-import { savePasswordResetOtp } from "@/lib/firestoreDatabase";
-import { useAppTheme } from "@/theme";
-import { radius, spacing } from "@/theme/spacing";
+import { AuthAvatar } from "@/components/auth/AuthIllustrations";
+import {
+  AUTH_COLORS,
+  AuthBackButton,
+  AuthInput,
+  MintPrimaryButton,
+} from "@/components/auth/AuthPrimitives";
+import { requestDiscreetResetCode } from "@/lib/auth/authService";
 
 export default function ForgotPasswordScreen() {
-  const t = useAppTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onSendOtp = useCallback(async () => {
+  const onSendCode = useCallback(async () => {
     setError(null);
-    const sanitizedEmail = email.trim().toLowerCase();
-    if (!sanitizedEmail) {
-      setError("Please enter your email address.");
-      return;
-    }
-    if (!sanitizedEmail.includes("@") || !sanitizedEmail.includes(".")) {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@") || !cleanEmail.includes(".")) {
       setError("Please enter a valid email address.");
       return;
     }
 
     setBusy(true);
     try {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      const otp = generateOtp();
+      const { otp, provider } = await requestDiscreetResetCode(cleanEmail);
+      void Haptics.notificationAsync(
+        Haptics.NotificationFeedbackType.Success,
+      ).catch(() => {});
 
-      // 1. Save OTP to Firestore (with 10-minute expiry)
-      await savePasswordResetOtp(sanitizedEmail, otp);
-
-      // 2. Dispatch OTP via email service
-      const res = await sendOtpEmail(sanitizedEmail, otp);
-
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert(
-        "Verification Code Sent",
-        `We have sent a 6-digit verification code to ${sanitizedEmail}.\n\n(For quick testing: Code is ${otp})`,
-        [
-          {
-            text: "Enter Code",
-            onPress: () => {
-              router.push({
-                pathname: "/(auth)/reset-password",
-                params: { email: sanitizedEmail },
-              });
-            },
-          },
-        ],
-      );
-    } catch (e) {
-      console.error("Failed to send OTP:", e);
-      setError("Could not send verification code. Please check your connection and try again.");
+      router.push({
+        pathname: "/(auth)/verify-code" as any,
+        params: {
+          email: cleanEmail,
+          // In dev/sandbox fallback without Brevo/Resend key, pass hint so tester can verify smoothly
+          devHint: provider === "firebase_and_otp" ? otp : "",
+        },
+      });
+    } catch {
+      setError("Could not send code right now. Check your connection and try again.");
+      void Haptics.notificationAsync(
+        Haptics.NotificationFeedbackType.Error,
+      ).catch(() => {});
     } finally {
       setBusy(false);
     }
@@ -79,117 +74,131 @@ export default function ForgotPasswordScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: t.background }}
+      style={styles.root}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
+      <StatusBar barStyle="dark-content" />
       <ScrollView
         contentContainerStyle={[
           styles.scroll,
-          { paddingTop: insets.top + spacing.xl, paddingBottom: insets.bottom + spacing.xl },
+          { paddingTop: Math.max(insets.top, 14) + 8 },
         ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <Pressable onPress={() => router.back()} hitSlop={12} style={styles.back}>
-          <PlatformSymbol ios="chevron.left" material="arrow-back" tintColor={t.textPrimary} size={22} />
-        </Pressable>
+        <AuthBackButton onPress={() => router.back()} />
 
-        <Heading variant="title1" style={styles.title}>
-          Forgot password
-        </Heading>
-        <Body variant="body" color={t.textSecondary} style={styles.sub}>
-          Enter your registered email address. We'll send you a 6-digit OTP code to reset your password.
-        </Body>
+        <View style={styles.hero}>
+          <AuthAvatar mood="happy" size={102} />
+          <Text style={styles.title}>Forgot your password?</Text>
+          <Text style={styles.subtitle}>
+            It happens. We'll email you a 6-digit code.
+          </Text>
+        </View>
 
-        <Card style={[styles.card, { backgroundColor: t.card }]}>
-          <Caption variant="caption2" color={t.textMuted} style={styles.label}>
-            Email address
-          </Caption>
-          <TextInput
+        <View style={styles.form}>
+          <AuthInput
+            label="Email"
             value={email}
-            onChangeText={setEmail}
-            autoCapitalize="none"
-            autoCorrect={false}
+            onChangeText={(v) => {
+              setEmail(v);
+              if (error) setError(null);
+            }}
+            placeholder="name@example.com"
             keyboardType="email-address"
-            placeholder="you@example.com"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { color: t.textPrimary, borderColor: t.border }]}
+            returnKeyType="done"
+            onSubmitEditing={onSendCode}
           />
 
-          {error ? (
-            <Caption variant="caption1" style={{ color: t.warning, marginTop: spacing.sm }}>
-              {error}
-            </Caption>
-          ) : null}
+          <View style={styles.privacyBanner}>
+            <Ionicons
+              name="lock-closed-outline"
+              size={18}
+              color={AUTH_COLORS.mintDark}
+              style={{ marginTop: 1 }}
+            />
+            <Text style={styles.privacyText}>
+              The email only says "Your code". It never mentions urges or habits.
+            </Text>
+          </View>
 
-          <Pressable
-            onPress={onSendOtp}
-            disabled={busy}
-            style={[styles.primaryBtn, { backgroundColor: t.accent, opacity: busy ? 0.7 : 1 }]}
-          >
-            {busy ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Body variant="bodyMedium" style={{ color: "#fff", fontWeight: "700" }}>
-                Send verification code
-              </Body>
-            )}
-          </Pressable>
-
-          <Link href="/(auth)/login" asChild>
-            <Pressable style={styles.linkRow}>
-              <Caption variant="caption1" color={t.accent}>
-                Remember your password? Sign in
-              </Caption>
-            </Pressable>
-          </Link>
-        </Card>
+          {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        </View>
       </ScrollView>
+
+      <View
+        style={[
+          styles.footer,
+          { paddingBottom: Math.max(insets.bottom, 16) + 10 },
+        ]}
+      >
+        <MintPrimaryButton
+          title="Send me a code"
+          onPress={onSendCode}
+          loading={busy}
+        />
+      </View>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    paddingHorizontal: spacing.xl,
-    gap: spacing.md,
+  root: {
+    flex: 1,
+    backgroundColor: AUTH_COLORS.bg,
   },
-  back: {
-    alignSelf: "flex-start",
-    marginBottom: spacing.sm,
+  scroll: {
+    flexGrow: 1,
+    paddingHorizontal: 22,
+    paddingBottom: 24,
+  },
+  hero: {
+    alignItems: "center",
+    marginTop: 12,
+    marginBottom: 26,
   },
   title: {
-    marginTop: spacing.sm,
+    marginTop: 18,
+    fontSize: 28,
+    fontWeight: "800",
+    color: AUTH_COLORS.ink,
+    letterSpacing: -0.6,
+    textAlign: "center",
   },
-  sub: {
-    marginBottom: spacing.lg,
+  subtitle: {
+    marginTop: 6,
+    fontSize: 14.5,
+    color: AUTH_COLORS.muted,
+    fontWeight: "500",
+    textAlign: "center",
   },
-  card: {
-    padding: spacing.xl,
-    borderRadius: radius.xl,
-    gap: spacing.xs,
+  form: {
+    gap: 16,
   },
-  label: {
+  privacyBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+    backgroundColor: AUTH_COLORS.mintSoft,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  privacyText: {
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 19,
     fontWeight: "600",
+    color: AUTH_COLORS.mintDark,
   },
-  input: {
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: Platform.OS === "ios" ? spacing.md : spacing.sm,
-    marginTop: spacing.xs,
-    fontSize: 16,
+  errorText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: AUTH_COLORS.error,
   },
-  primaryBtn: {
-    marginTop: spacing.lg,
-    paddingVertical: spacing.md,
-    borderRadius: radius.lg,
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 48,
-  },
-  linkRow: {
-    marginTop: spacing.lg,
-    alignItems: "center",
+  footer: {
+    paddingHorizontal: 22,
+    paddingTop: 8,
+    backgroundColor: AUTH_COLORS.bg,
   },
 });

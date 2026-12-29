@@ -3,6 +3,7 @@ import * as Haptics from "expo-haptics";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { sumSlotItems } from "@/lib/health/calculations";
+import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { HEALTH_COLORS, HEALTH_RADIUS } from "@/lib/health/healthTheme";
 import type {
   DailyTargets,
@@ -60,9 +61,14 @@ export function DietDashboardView({
   const waterMl = waterLogs.reduce((s, w) => s + w.ml, 0);
 
   const foodSlots = mealSlots.filter((s) => !s.isGymMarker);
-  const doneCount = foodSlots.filter((slot) =>
-    meals.some((m) => m.slotId === slot.id || m.slotName === slot.name),
-  ).length;
+  const matchedMealIds = new Set<string>();
+  for (const slot of foodSlots) {
+    const found = meals.find((m) => m.slotId === slot.id || m.slotName === slot.name);
+    if (found) matchedMealIds.add(found.id);
+  }
+  const extraMeals = meals.filter((m) => m.status === "eaten" && !matchedMealIds.has(m.id));
+  const doneCount = matchedMealIds.size + extraMeals.length;
+  const totalRowCount = foodSlots.length + extraMeals.length;
   const nextSlot =
     foodSlots.find(
       (slot) => !meals.some((m) => m.slotId === slot.id || m.slotName === slot.name),
@@ -121,7 +127,12 @@ export function DietDashboardView({
                 {sumSlotItems(nextSlot.items).kcal} kcal, {sumSlotItems(nextSlot.items).proteinG} g protein
               </Text>
             </View>
-            <DishFigure kind={nextSlot.dishVisual ?? "rice_daal"} size={82} darkBg animated />
+            <DishFigure
+              kind={nextSlot.dishVisual ?? resolveDishVisual(nextSlot.name, nextSlot.items)}
+              size={86}
+              darkBg
+              animated
+            />
           </View>
           <View style={styles.upNextBtns}>
             <Pressable
@@ -150,36 +161,87 @@ export function DietDashboardView({
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>Today&apos;s meals</Text>
         <Text style={styles.sectionCount}>
-          {doneCount} of {foodSlots.length}
+          {totalRowCount > 0 ? `${doneCount} of ${totalRowCount}` : "No meals yet"}
         </Text>
       </View>
 
       <View style={styles.listCard}>
-        {foodSlots.map((slot, idx) => {
-          const logged = meals.find((m) => m.slotId === slot.id || m.slotName === slot.name);
-          const kcal = logged ? logged.kcal : sumSlotItems(slot.items).kcal;
-          return (
-            <Pressable
-              key={slot.id}
-              onPress={() => (logged ? undefined : onLogSlot(slot))}
-              style={[styles.slotRow, idx < foodSlots.length - 1 && styles.slotBorder]}
-            >
-              <DishFigure kind={slot.dishVisual ?? "plate"} size={44} animated={false} />
-              <View style={{ flex: 1, gap: 1 }}>
-                <Text style={styles.slotName}>
-                  {slot.items.map((i) => i.name).slice(0, 2).join(" with ") || slot.name}
-                </Text>
-                <Text style={styles.slotSub}>
-                  {slot.name}, {slot.localTime}
-                </Text>
-              </View>
-              <Text style={styles.slotKcal}>{kcal} kcal</Text>
-              <View style={[styles.checkCircle, logged && styles.checkCircleDone]}>
-                {logged && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
-              </View>
-            </Pressable>
-          );
-        })}
+        {foodSlots.length === 0 && extraMeals.length === 0 ? (
+          <Pressable onPress={onOpenAddMeal} style={styles.emptyMealsBox}>
+            <DishFigure kind="plate" size={56} withTile animated />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.slotName}>Log your first meal</Text>
+              <Text style={styles.slotSub}>
+                Snap a photo, type what you ate, or set up your daily meal plan.
+              </Text>
+            </View>
+            <Ionicons name="add-circle" size={24} color={HEALTH_COLORS.primary} />
+          </Pressable>
+        ) : (
+          <>
+            {foodSlots.map((slot, idx) => {
+              const logged = meals.find((m) => m.slotId === slot.id || m.slotName === slot.name);
+              const kcal = logged ? logged.kcal : sumSlotItems(slot.items).kcal;
+              const visual = logged
+                ? logged.dishVisual ?? resolveDishVisual(logged.title, logged.items)
+                : slot.dishVisual ?? resolveDishVisual(slot.name, slot.items);
+              const rowTitle = logged
+                ? logged.title
+                : slot.items.map((i) => i.name).slice(0, 2).join(" with ") || slot.name;
+              const isLast = idx === foodSlots.length - 1 && extraMeals.length === 0;
+              return (
+                <Pressable
+                  key={slot.id}
+                  onPress={() => (logged ? undefined : onLogSlot(slot))}
+                  style={[styles.slotRow, !isLast && styles.slotBorder]}
+                >
+                  <DishFigure kind={visual} size={48} withTile animated={Boolean(logged)} />
+                  <View style={{ flex: 1, gap: 1 }}>
+                    <Text style={styles.slotName} numberOfLines={1}>
+                      {rowTitle}
+                    </Text>
+                    <Text style={styles.slotSub}>
+                      {slot.name}, {slot.localTime}
+                    </Text>
+                  </View>
+                  <Text style={styles.slotKcal}>{kcal} kcal</Text>
+                  <View style={[styles.checkCircle, logged && styles.checkCircleDone]}>
+                    {logged && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
+                  </View>
+                </Pressable>
+              );
+            })}
+
+            {extraMeals.map((m, idx) => {
+              const visual = m.dishVisual ?? resolveDishVisual(m.title, m.items);
+              const timeStr = new Date(m.eatenAt).toLocaleTimeString([], {
+                hour: "numeric",
+                minute: "2-digit",
+              });
+              return (
+                <Pressable
+                  key={m.id}
+                  onLongPress={() => onDeleteMeal(m.id)}
+                  style={[styles.slotRow, idx < extraMeals.length - 1 && styles.slotBorder]}
+                >
+                  <DishFigure kind={visual} size={48} withTile animated />
+                  <View style={{ flex: 1, gap: 1 }}>
+                    <Text style={styles.slotName} numberOfLines={1}>
+                      {m.title}
+                    </Text>
+                    <Text style={styles.slotSub}>
+                      {m.slotName}, {timeStr}
+                    </Text>
+                  </View>
+                  <Text style={styles.slotKcal}>{m.kcal} kcal</Text>
+                  <View style={[styles.checkCircle, styles.checkCircleDone]}>
+                    <Ionicons name="checkmark" size={14} color="#FFFFFF" />
+                  </View>
+                </Pressable>
+              );
+            })}
+          </>
+        )}
       </View>
 
       {/* Sky Blue #DCEBFD Water Hero Card */}
@@ -291,6 +353,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
     paddingVertical: 11,
+  },
+  emptyMealsBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 14,
   },
   slotBorder: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#E8EAF2" },
   slotName: { fontSize: 14.5, fontWeight: "800", color: HEALTH_COLORS.ink },

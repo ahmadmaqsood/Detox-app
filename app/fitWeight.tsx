@@ -18,6 +18,7 @@ import {
   getAllWeightLogs,
   getGoalsOrDefaults,
   getHealthProfile,
+  getLatestCoachReport,
 } from "@/lib/health/healthStorage";
 import type { WeightLog } from "@/lib/health/types";
 
@@ -82,18 +83,27 @@ export default function FitWeightProgressScreen() {
   const [logs, setLogs] = useState<WeightLog[]>([]);
   const [goalKg, setGoalKg] = useState(70);
   const [fallbackKg, setFallbackKg] = useState(74.7);
+  const [hasProfileSetup, setHasProfileSetup] = useState(false);
   const [plannedPaceKg, setPlannedPaceKg] = useState(0.5);
+  const [coachTip, setCoachTip] = useState(
+    "Weigh in once a week after waking up and before eating for the clearest trend.",
+  );
 
   const load = useCallback(async () => {
-    const [all, g, prof] = await Promise.all([
+    const [all, g, prof, rep] = await Promise.all([
       getAllWeightLogs(),
       getGoalsOrDefaults(),
       getHealthProfile(),
+      getLatestCoachReport(),
     ]);
     setLogs(all);
     setGoalKg(g.goalKg);
     setFallbackKg(g.weightKg);
+    setHasProfileSetup(Boolean(prof?.setupCompleted));
     setPlannedPaceKg(prof?.pace === "gentle" ? 0.25 : 0.5);
+    if (rep?.insights?.[0]) {
+      setCoachTip(rep.insights[0].finding);
+    }
   }, []);
 
   useFocusEffect(
@@ -102,6 +112,7 @@ export default function FitWeightProgressScreen() {
     }, [load]),
   );
 
+  const hasWeight = logs.length > 0 || hasProfileSetup;
   const latestKg = logs[logs.length - 1]?.kg ?? fallbackKg;
   const firstLog = logs[0] ?? null;
   const forecast = calculateWeightForecast(logs, goalKg);
@@ -120,7 +131,7 @@ export default function FitWeightProgressScreen() {
       Math.round(
         (new Date(last.localDate + "T12:00:00").getTime() -
           new Date(first.localDate + "T12:00:00").getTime()) /
-          86_400_000,
+        86_400_000,
       ),
     );
     const weeks = Math.max(1, Math.round(days / 7));
@@ -154,10 +165,10 @@ export default function FitWeightProgressScreen() {
     const dots =
       recent.length >= 2
         ? recent.map((l, i) => ({
-            id: l.id,
-            x: actualXStart + (i / (recent.length - 1)) * (actualXEnd - actualXStart),
-            y: yFor(l.kg),
-          }))
+          id: l.id,
+          x: actualXStart + (i / (recent.length - 1)) * (actualXEnd - actualXStart),
+          y: yFor(l.kg),
+        }))
         : [{ id: "cur", x: actualXEnd, y: yFor(latestKg) }];
 
     const lastDot = dots[dots.length - 1];
@@ -179,8 +190,8 @@ export default function FitWeightProgressScreen() {
         days == null
           ? logs
           : logs.filter(
-              (l) => nowTs - new Date(l.localDate + "T12:00:00").getTime() <= days * 86_400_000,
-            );
+            (l) => nowTs - new Date(l.localDate + "T12:00:00").getTime() <= days * 86_400_000,
+          );
       const list = filtered.length >= 2 ? filtered : logs.slice(-2);
       if (list.length < 2) return { delta: null as number | null, vals: [latestKg, latestKg] };
       const d = Math.round((list[list.length - 1].kg - list[0].kg) * 10) / 10;
@@ -229,10 +240,12 @@ export default function FitWeightProgressScreen() {
           <View style={styles.topRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.bigKg}>
-                {latestKg.toFixed(1)}
-                <Text style={styles.bigUnit}> kg</Text>
+                {hasWeight ? latestKg.toFixed(1) : "—"}
+                {hasWeight && <Text style={styles.bigUnit}> kg</Text>}
               </Text>
-              <Text style={styles.lostText}>{deltaSummary}</Text>
+              <Text style={styles.lostText}>
+                {hasWeight ? deltaSummary : "Tap Weigh in to log your starting weight"}
+              </Text>
             </View>
 
             <Pressable
@@ -246,113 +259,124 @@ export default function FitWeightProgressScreen() {
             </Pressable>
           </View>
 
-          {/* SVG Trend + Dotted Forecast Chart */}
-          <Svg width="100%" height={210} viewBox="0 0 314 210" style={{ marginTop: 14 }}>
-            {/* 3 Gridlines */}
-            {[44.3, 88.9, 133.5].map((y, idx) => (
+          {/* SVG Trend + Dotted Forecast Chart (only rendered once user logs at least 1 weigh-in) */}
+          {logs.length === 0 ? (
+            <View style={{ paddingVertical: 26, alignItems: "center", gap: 4 }}>
+              <Text style={{ fontSize: 14, fontWeight: "700", color: "#5c6475" }}>
+                No weigh-ins logged yet
+              </Text>
+              <Text style={{ fontSize: 13, color: "#8a92a6", textAlign: "center" }}>
+                Tap Weigh in above to record your first weight and unlock your trend line.
+              </Text>
+            </View>
+          ) : (
+            <Svg width="100%" height={210} viewBox="0 0 314 210" style={{ marginTop: 14 }}>
+              {/* 3 Gridlines */}
+              {[44.3, 88.9, 133.5].map((y, idx) => (
+                <Line
+                  key={y}
+                  x1={34}
+                  y1={y}
+                  x2={310}
+                  y2={y}
+                  stroke="#e9eaf2"
+                  strokeWidth={1.5}
+                />
+              ))}
+              {[44.3, 88.9, 133.5].map((y, idx) => (
+                <SvgText
+                  key={`g_${y}`}
+                  x={26}
+                  y={y + 4}
+                  textAnchor="end"
+                  fontSize="12"
+                  fontWeight="600"
+                  fill="#5c6475"
+                >
+                  {Math.round(chart.gridVals[idx])}
+                </SvgText>
+              ))}
+
+              {/* Dashed Indigo Goal Line */}
               <Line
-                key={y}
                 x1={34}
-                y1={y}
+                y1={178}
                 x2={310}
-                y2={y}
-                stroke="#e9eaf2"
-                strokeWidth={1.5}
+                y2={178}
+                stroke="#4f3eef"
+                strokeWidth={2}
+                strokeDasharray="4 5"
               />
-            ))}
-            {[44.3, 88.9, 133.5].map((y, idx) => (
               <SvgText
-                key={`g_${y}`}
-                x={26}
-                y={y + 4}
+                x={28}
+                y={182}
                 textAnchor="end"
-                fontSize="12"
-                fontWeight="600"
-                fill="#5c6475"
+                fontSize="11.5"
+                fontWeight="800"
+                fill="#3a2fd0"
               >
-                {Math.round(chart.gridVals[idx])}
+                Goal
               </SvgText>
-            ))}
 
-            {/* Dashed Indigo Goal Line */}
-            <Line
-              x1={34}
-              y1={178}
-              x2={310}
-              y2={178}
-              stroke="#4f3eef"
-              strokeWidth={2}
-              strokeDasharray="4 5"
-            />
-            <SvgText
-              x={28}
-              y={182}
-              textAnchor="end"
-              fontSize="11.5"
-              fontWeight="800"
-              fill="#3a2fd0"
-            >
-              Goal
-            </SvgText>
-
-            {/* Forecast Dotted Line */}
-            <Line
-              x1={chart.lastDot.x}
-              y1={chart.lastDot.y}
-              x2={294}
-              y2={178}
-              stroke="#8fd9bf"
-              strokeWidth={4}
-              strokeLinecap="round"
-              strokeDasharray="1 9"
-            />
-
-            {/* Actual Green Line */}
-            {chart.dots.length >= 2 && (
-              <Polyline
-                points={chart.actualPts}
-                fill="none"
-                stroke="#069166"
+              {/* Forecast Dotted Line */}
+              <Line
+                x1={chart.lastDot.x}
+                y1={chart.lastDot.y}
+                x2={294}
+                y2={178}
+                stroke="#8fd9bf"
                 strokeWidth={4}
                 strokeLinecap="round"
-                strokeLinejoin="round"
+                strokeDasharray="1 9"
               />
-            )}
 
-            {/* Data Dots */}
-            {chart.dots.map((d) => (
+              {/* Actual Green Line */}
+              {chart.dots.length >= 2 && (
+                <Polyline
+                  points={chart.actualPts}
+                  fill="none"
+                  stroke="#069166"
+                  strokeWidth={4}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+
+              {/* Data Dots */}
+              {chart.dots.map((d) => (
+                <Circle
+                  key={d.id}
+                  cx={d.x}
+                  cy={d.y}
+                  r={5}
+                  fill="#ffffff"
+                  stroke="#069166"
+                  strokeWidth={3}
+                />
+              ))}
+
+              {/* Goal Endpoint Dot */}
               <Circle
-                key={d.id}
-                cx={d.x}
-                cy={d.y}
-                r={5}
-                fill="#ffffff"
-                stroke="#069166"
+                cx={294}
+                cy={178}
+                r={7}
+                fill="#4f3eef"
+                stroke="#ffffff"
                 strokeWidth={3}
               />
-            ))}
 
-            {/* Goal Endpoint Dot */}
-            <Circle
-              cx={294}
-              cy={178}
-              r={7}
-              fill="#4f3eef"
-              stroke="#ffffff"
-              strokeWidth={3}
-            />
-
-            {/* X-Axis Labels */}
-            <SvgText x={42} y={204} fontSize="12" fontWeight="600" fill="#5c6475">
-              {firstLog ? formatShortDate(firstLog.localDate) : "Start"}
-            </SvgText>
-            <SvgText x={200} y={204} textAnchor="middle" fontSize="12" fontWeight="600" fill="#5c6475">
-              Today
-            </SvgText>
-            <SvgText x={308} y={204} textAnchor="end" fontSize="12" fontWeight="600" fill="#5c6475">
-              {forecast.forecastDateIso ? formatShortDate(forecast.forecastDateIso) : `${goalKg} kg`}
-            </SvgText>
-          </Svg>
+              {/* X-Axis Labels */}
+              <SvgText x={42} y={204} fontSize="12" fontWeight="600" fill="#5c6475">
+                {firstLog ? formatShortDate(firstLog.localDate) : "Start"}
+              </SvgText>
+              <SvgText x={200} y={204} textAnchor="middle" fontSize="12" fontWeight="600" fill="#5c6475">
+                Today
+              </SvgText>
+              <SvgText x={308} y={204} textAnchor="end" fontSize="12" fontWeight="600" fill="#5c6475">
+                {forecast.forecastDateIso ? formatShortDate(forecast.forecastDateIso) : `${goalKg} kg`}
+              </SvgText>
+            </Svg>
+          )}
         </View>
 
         {/* 2. Indigo #4f3eef Forecast Card */}
@@ -392,9 +416,7 @@ export default function FitWeightProgressScreen() {
           style={({ pressed }) => [styles.coachCard, pressed && { opacity: 0.94 }]}
         >
           <CoachFigure size={58} />
-          <Text style={styles.coachText}>
-            Calories run high on short-sleep days. Fix the sleep and the scale speeds up.
-          </Text>
+          <Text style={styles.coachText}>{coachTip}</Text>
           <Ionicons name="chevron-forward" size={20} color="#5c6475" />
         </Pressable>
       </ScrollView>

@@ -2,7 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { type DrawerNavigationProp } from "@react-navigation/drawer";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Line, Path, Polyline, Rect } from "react-native-svg";
@@ -23,6 +23,7 @@ import {
   getAllWeightLogs,
   getAllWorkouts,
   getGoalsOrDefaults,
+  getHealthProfile,
   getStepDay,
   getTodayEnergyCheck,
   saveEnergyCheck,
@@ -109,14 +110,16 @@ export default function FitnessHomeScreen() {
   const [activeSleep, setActiveSleep] = useState<SleepLog | null>(null);
   const [sleepLogs, setSleepLogs] = useState<SleepLog[]>([]);
   const [weights, setWeights] = useState<WeightLog[]>([]);
+  const [hasProfileSetup, setHasProfileSetup] = useState(false);
   const [energy, setEnergy] = useState<EnergyCheckLevel | null>(null);
   const [k, setK] = useState(1);
 
   const load = useCallback(async () => {
     try {
-      const [sd, g, wo, actS, allS, wl, en] = await Promise.all([
+      const [sd, g, prof, wo, actS, allS, wl, en] = await Promise.all([
         getStepDay(day),
         getGoalsOrDefaults(),
+        getHealthProfile(),
         getAllWorkouts(),
         getActiveSleepLog(),
         getAllSleepLogs(),
@@ -125,6 +128,7 @@ export default function FitnessHomeScreen() {
       ]);
       setStepDay(sd);
       setGoals(g);
+      setHasProfileSetup(Boolean(prof?.setupCompleted));
       setWorkouts(wo.filter((w) => w.localDate === day));
       setActiveSleep(actS);
       setSleepLogs(allS.filter((s) => s.durationMin > 0));
@@ -165,7 +169,7 @@ export default function FitnessHomeScreen() {
   );
 
   const handleEnergy = async (level: EnergyCheckLevel) => {
-    Haptics.selectionAsync().catch(() => {});
+    Haptics.selectionAsync().catch(() => { });
     setEnergy(level);
     await saveEnergyCheck(level, day);
   };
@@ -195,9 +199,11 @@ export default function FitnessHomeScreen() {
     (s) => s.durationMin < SHORT_SLEEP_THRESHOLD_MIN,
   ).length;
 
+  const hasWeight = weights.length > 0 || hasProfileSetup;
   const latestWeight = weights[weights.length - 1]?.kg ?? goals.weightKg;
   const recentWeights = useMemo(() => weights.slice(-7), [weights]);
   const weightDeltaSummary = useMemo(() => {
+    if (!hasWeight) return "Tap to weigh in";
     if (weights.length < 2) return `Goal ${goals.goalKg} kg`;
     const first = weights[0];
     const last = weights[weights.length - 1];
@@ -207,7 +213,7 @@ export default function FitnessHomeScreen() {
       Math.round(
         (new Date(last.localDate + "T12:00:00").getTime() -
           new Date(first.localDate + "T12:00:00").getTime()) /
-          86_400_000,
+        86_400_000,
       ),
     );
     const weeks = Math.max(1, Math.round(days / 7));
@@ -292,7 +298,7 @@ export default function FitnessHomeScreen() {
         {/* 1. Steps Hero Card (Full WalkScene + Steps Overlay + Horizontal Green Bar) */}
         <Pressable
           onPress={() => {
-            Haptics.selectionAsync().catch(() => {});
+            Haptics.selectionAsync().catch(() => { });
             router.push("/fitSteps" as any);
           }}
           style={({ pressed }) => [styles.stepsCard, pressed && { opacity: 0.96 }]}
@@ -329,14 +335,16 @@ export default function FitnessHomeScreen() {
         {/* 2. Dark #1D1D42 Gym / Workout Card */}
         <View style={styles.gymCard}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.gymEyebrow}>Today, 5:30 PM</Text>
+            <Text style={styles.gymEyebrow}>
+              {hasWorkoutToday ? "Today" : "Workout"}
+            </Text>
             <Text style={styles.gymTitle}>
-              {hasWorkoutToday ? "Session done" : "Gym, 45 minutes"}
+              {hasWorkoutToday ? "Session done" : "Start a session"}
             </Text>
             <Text style={styles.gymSub}>
               {hasWorkoutToday
                 ? `${todayWorkoutMin} min, about ${todayWorkoutKcal} kcal`
-                : "Coffee at 5:00 first"}
+                : "Gym, run, home, or walk"}
             </Text>
             <Pressable
               onPress={() => {
@@ -443,7 +451,7 @@ export default function FitnessHomeScreen() {
               <Text style={[styles.halfEyebrow, { color: "#0a6b50" }]}>Weight</Text>
             </View>
             <Text style={styles.halfVal} numberOfLines={1}>
-              {latestWeight.toFixed(1)} kg
+              {hasWeight ? `${latestWeight.toFixed(1)} kg` : "—"}
             </Text>
 
             <Svg width="100%" height={50} viewBox="0 0 126 50">

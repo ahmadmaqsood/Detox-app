@@ -166,7 +166,7 @@ export default function HealthDayDetailScreen() {
   const steps = snap?.steps ?? 0;
   const sleepMin = snap?.sleepMin ?? 0;
   const isGymDay = (snap?.workoutMin ?? 0) > 0;
-  const targetKcal = targets?.kcal ?? 1870;
+  const targetKcal = targets?.kcal ?? 2000;
 
   const goalsHit = [
     isCaloriesOnTarget(kcal, targetKcal),

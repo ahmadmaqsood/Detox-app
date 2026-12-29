@@ -64,6 +64,11 @@ export function calculateBmi(weightKg: number, heightCm: number): number {
 
 // ─── Daily Targets (Mifflin-St Jeor, PURE & ZERO AI) ───────────
 
+function localTodayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 export function calculateDailyTargets(params: {
   sex: BiologicalSex;
   age: number;
@@ -84,7 +89,7 @@ export function calculateDailyTargets(params: {
     goalType,
     pace,
     goalKg,
-    validFrom = new Date().toISOString().slice(0, 10),
+    validFrom = localTodayIso(),
   } = params;
 
   const warnings: string[] = [];
