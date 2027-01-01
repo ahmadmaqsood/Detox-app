@@ -1,6 +1,17 @@
-import Storage from "expo-sqlite/kv-store";
+import Storage from "@/lib/userScopedStorage";
+import { addCalendarDays, todayISO, toLocalISO } from "@/lib/dateUtils";
 import { getFirebaseAuth, getFirestoreDb, isFirebaseConfigured } from "@/lib/firebase";
+import { getSavedOnboardingAnswers } from "@/lib/onboarding/savedAnswers";
+import {
+  STARTER_PLACES,
+  starterHabitAppearance,
+  starterHabitsForPlace,
+} from "@/lib/onboarding/starterHabits";
+import type { OnboardingAnswers } from "@/lib/onboarding/types";
 import { defaultHabits } from "@/lib/seed";
+import { habitSource } from "@/lib/habitLink";
+import type { StartOverScope } from "@/lib/settings/types";
+import { getDeenSettings, isExcusedDay } from "@/lib/spiritual/spiritualStorage";
 import { MASTER_ACHIEVEMENTS, MASTER_CHALLENGES } from "@/lib/seed/masterCatalog";
 import type {
   AchievementCategoryTag,
@@ -50,16 +61,19 @@ import type {
   UrgeLog,
   UrgeSessionRecord,
   UrgeSupportContact,
-  UserProfile,
-  PasswordResetEntry
+  UserProfile
 } from "@/lib/types";
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   documentId,
   getDoc,
+  getDocFromServer,
+  onSnapshot,
   getDocs,
+  getDocsFromServer,
   limit,
   orderBy,
   query,
@@ -73,16 +87,6 @@ import {
   writeBatch
 } from "firebase/firestore";
 import { Platform } from "react-native";
-
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function addCalendarDays(iso: string, delta: number): string {
-  const d = new Date(iso + "T12:00:00");
-  d.setDate(d.getDate() + delta);
-  return d.toISOString().slice(0, 10);
-}
 
 async function forEachDocInBatches(
   q: ReturnType<typeof query>,
@@ -109,6 +113,10 @@ export async function requireUid(): Promise<string> {
   }
   const u = getFirebaseAuth()?.currentUser;
   if (!u) throw new Error("AUTH_REQUIRED");
+  if (habitCacheUid !== u.uid) {
+    invalidateHabitsCache();
+    habitCacheUid = u.uid;
+  }
   return u.uid;
 }
 
@@ -224,7 +232,7 @@ async function migrateMetaDocsToState(uid: string): Promise<void> {
     // Initialize defaults if missing.
     if (patch.seeded === undefined) patch.seeded = { value: false, seededAt: null };
     if (patch.counters === undefined) patch.counters = {};
-    if (patch.mode === undefined) patch.mode = "hostel";
+    // `mode` stays empty here: `ensureSeeded` sets the place chosen in onboarding.
     if (patch.detox_enabled === undefined) patch.detox_enabled = false;
     if (patch.hard_mode === undefined) patch.hard_mode = false;
     if (patch.focus_lock_enabled === undefined) patch.focus_lock_enabled = false;
@@ -258,6 +266,33 @@ async function allocId(uid: string, key: string): Promise<number> {
 
 const seededUsersCache = new Set<string>();
 
+/** From this phone, or from the account when it is opened on another phone. */
+async function loadOnboardingAnswers(uid: string): Promise<OnboardingAnswers | null> {
+  const local = await getSavedOnboardingAnswers();
+  if (local) return local;
+  const { db } = userRoot(uid);
+  const snap = await getDoc(doc(db, "users", uid));
+  return (snap.data() as any)?.onboardingProfile ?? null;
+}
+
+/** First habits of a new account: built from the onboarding answers when there are any. */
+function buildFirstHabits(answers: OnboardingAnswers | null) {
+  if (!answers) {
+    return defaultHabits.map((h) => ({ ...h, icon: JSON.stringify(h.icon) }));
+  }
+  return STARTER_PLACES.flatMap((place) =>
+    starterHabitsForPlace(answers, place).map((h, index) => ({
+      name: h.name,
+      ...starterHabitAppearance(h),
+      mode: place,
+      lifeArea: h.lifeArea,
+      targetPerDay: h.targetPerDay,
+      timeSlot: h.timeSlot,
+      sortOrder: (index + 1) * 10,
+    })),
+  );
+}
+
 async function ensureSeeded(uid: string): Promise<void> {
   if (seededUsersCache.has(uid)) return;
 
@@ -277,6 +312,9 @@ async function ensureSeeded(uid: string): Promise<void> {
     return;
   }
 
+  const answers = await loadOnboardingAnswers(uid);
+  const firstHabits = buildFirstHabits(answers);
+
   await runTransaction(db, async (tx) => {
     const again = await tx.get(stateRef);
     const againSeeded = Boolean((again.data() as any)?.seeded?.value);
@@ -287,18 +325,12 @@ async function ensureSeeded(uid: string): Promise<void> {
 
     // Seed habits with stable numeric ids.
     let i = 0;
-    for (const h of defaultHabits) {
+    for (const h of firstHabits) {
       i++;
       const hid = i;
       tx.set(doc(db, "users", uid, "habits", String(hid)), {
+        ...h,
         id: hid,
-        name: h.name,
-        icon: JSON.stringify(h.icon),
-        color: h.color,
-        mode: h.mode,
-        lifeArea: h.lifeArea,
-        targetPerDay: h.targetPerDay,
-        sortOrder: h.sortOrder ?? 0,
         createdAt: todayISO(),
       });
     }
@@ -330,11 +362,11 @@ async function ensureSeeded(uid: string): Promise<void> {
       stateRef,
       {
         seeded: { value: true, seededAt: serverTimestamp() },
-        mode: data.mode ?? "hostel",
+        mode: data.mode ?? answers?.primaryPlace ?? "hostel",
         detox_enabled: Boolean(data.detox_enabled ?? false),
         counters: {
           ...counters,
-          next_habit: defaultHabits.length,
+          next_habit: firstHabits.length,
           next_intervention: 0,
           next_urge_session: 0,
           next_challenge_history: 0,
@@ -378,7 +410,6 @@ export async function createUserProfile(
   data: {
     firstName: string;
     email: string;
-    password?: string;
   },
 ): Promise<void> {
   const db = getFirestoreDb();
@@ -390,7 +421,6 @@ export async function createUserProfile(
       uid,
       firstName: data.firstName.trim(),
       email: data.email.trim().toLowerCase(),
-      password: data.password ?? "",
       isDeleted: false,
       isActive: true,
       createdAt: serverTimestamp(),
@@ -414,6 +444,58 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
     }
     return null;
   }
+}
+
+/** Like `getUserProfile`, but fails instead of returning null when the server can't be reached. */
+export async function getUserProfileFromServer(uid: string): Promise<UserProfile | null> {
+  const db = getFirestoreDb();
+  if (!db) throw new Error("Firestore unavailable.");
+  const snap = await getDocFromServer(doc(db, "users", uid));
+  return snap.exists() ? (snap.data() as UserProfile) : null;
+}
+
+export function isProfileDeactivated(
+  profile: Partial<UserProfile> | null | undefined,
+): boolean {
+  return profile?.isDeleted === true || profile?.isActive === false;
+}
+
+/** Calls back once the account is deactivated, also from another phone. */
+export function watchAccountDeactivated(uid: string, onDeactivated: () => void): () => void {
+  const db = getFirestoreDb();
+  if (!db) return () => { };
+  return onSnapshot(
+    doc(db, "users", uid),
+    (snap) => {
+      if (isProfileDeactivated(snap.data() as UserProfile | undefined)) onDeactivated();
+    },
+    () => { }, // signed out or offline
+  );
+}
+
+/**
+ * Fills in what a signup that was cut short never saved. Only missing fields are written,
+ * so it can't rename anyone or bring a deactivated account back.
+ */
+export async function repairUserProfile(
+  uid: string,
+  account: { email: string | null; displayName: string | null },
+): Promise<void> {
+  const db = getFirestoreDb();
+  if (!db) return;
+  const ref = doc(db, "users", uid);
+  await runTransaction(db, async (tx) => {
+    const data = ((await tx.get(ref)).data() as any) ?? {};
+    const patch: Record<string, unknown> = {};
+    if (!data.uid) patch.uid = uid;
+    if (!data.firstName) patch.firstName = account.displayName?.trim() || "Friend";
+    if (!data.email && account.email) patch.email = account.email.toLowerCase();
+    if (data.isDeleted === undefined) patch.isDeleted = false;
+    if (data.isActive === undefined) patch.isActive = data.isDeleted !== true;
+    if (!data.createdAt) patch.createdAt = serverTimestamp();
+    if (Object.keys(patch).length === 0) return;
+    tx.set(ref, { ...patch, updatedAt: serverTimestamp() }, { merge: true });
+  });
 }
 
 export async function softDeleteUserAccount(uid: string): Promise<void> {
@@ -440,9 +522,9 @@ export async function requestAccountReactivation(
 ): Promise<void> {
   const db = getFirestoreDb();
   if (!db) throw new Error("Firestore unavailable.");
-  const userRef = doc(db, "users", uid);
-  await setDoc(
-    userRef,
+  const batch = writeBatch(db); // one round trip: the email app is about to take over
+  batch.set(
+    doc(db, "users", uid),
     {
       reactivationRequested: true,
       reactivationRequestedAt: serverTimestamp(),
@@ -451,7 +533,7 @@ export async function requestAccountReactivation(
     { merge: true },
   );
   // Also record in root reactivation_requests collection for admin access
-  await setDoc(
+  batch.set(
     doc(db, "reactivation_requests", uid),
     {
       uid,
@@ -462,96 +544,17 @@ export async function requestAccountReactivation(
     },
     { merge: true },
   );
+  await batch.commit();
 }
 
-// ─── Forgot Password / Reset Password OTP Management ─────────────────────────
-
-export async function savePasswordResetOtp(email: string, otp: string): Promise<void> {
+/**
+ * Older builds saved the password as readable text on `users/{uid}`.
+ * Firebase Auth holds the real credential, so that copy is removed.
+ */
+export async function removeStoredPassword(uid: string): Promise<void> {
   const db = getFirestoreDb();
-  if (!db) throw new Error("Firestore unavailable.");
-  const sanitizedEmail = email.trim().toLowerCase();
-  const resetRef = doc(db, "password_resets", sanitizedEmail);
-  await setDoc(resetRef, {
-    email: sanitizedEmail,
-    otp,
-    expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes expiry
-    used: false,
-    createdAt: serverTimestamp(),
-  });
-}
-
-export async function verifyPasswordResetOtpOnly(
-  email: string,
-  enteredOtp: string,
-): Promise<{ success: boolean; message: string }> {
-  const db = getFirestoreDb();
-  if (!db) throw new Error("Firestore unavailable.");
-  const sanitizedEmail = email.trim().toLowerCase();
-  const resetRef = doc(db, "password_resets", sanitizedEmail);
-  const snap = await getDoc(resetRef);
-  if (!snap.exists()) {
-    return { success: false, message: "No code found for this email. Request a new one." };
-  }
-  const data = snap.data() as PasswordResetEntry;
-  if (data.used) {
-    return { success: false, message: "This code has already been used. Request a new one." };
-  }
-  if (Date.now() > data.expiresAt) {
-    return { success: false, message: "This code has expired. Tap Send again for a fresh code." };
-  }
-  if (data.otp.trim() !== enteredOtp.trim()) {
-    return { success: false, message: "That code doesn't match. Check your email and try again." };
-  }
-  return { success: true, message: "Code verified." };
-}
-
-export async function verifyAndResetPassword(
-  email: string,
-  enteredOtp: string,
-  newPassword: string,
-  options?: { logoutOtherDevices?: boolean },
-): Promise<{ success: boolean; message: string }> {
-  const db = getFirestoreDb();
-  if (!db) throw new Error("Firestore unavailable.");
-  const sanitizedEmail = email.trim().toLowerCase();
-  const resetRef = doc(db, "password_resets", sanitizedEmail);
-  const snap = await getDoc(resetRef);
-  if (!snap.exists()) {
-    return { success: false, message: "No password reset request found for this email." };
-  }
-  const data = snap.data() as PasswordResetEntry;
-  if (data.used) {
-    return { success: false, message: "This verification code has already been used. Request a new one." };
-  }
-  if (Date.now() > data.expiresAt) {
-    return { success: false, message: "This verification code has expired. Please request a new code." };
-  }
-  if (data.otp.trim() !== enteredOtp.trim()) {
-    return { success: false, message: "Invalid verification code. Please check your email and try again." };
-  }
-
-  // Mark OTP as used
-  await updateDoc(resetRef, {
-    used: true,
-    usedAt: serverTimestamp(),
-  });
-
-  // Find user at root level and update password + optional sessionVersion bump
-  const usersQ = query(collection(db, "users"), where("email", "==", sanitizedEmail), limit(1));
-  const userSnap = await getDocs(usersQ);
-  if (!userSnap.empty) {
-    const userDocRef = userSnap.docs[0].ref;
-    const prevVersion = Number((userSnap.docs[0].data() as any)?.sessionVersion ?? 1);
-    const nextVersion = options?.logoutOtherDevices ? prevVersion + 1 : prevVersion;
-    await updateDoc(userDocRef, {
-      password: newPassword,
-      sessionVersion: nextVersion,
-      passwordChangedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  return { success: true, message: "Password updated successfully." };
+  if (!db) return;
+  await setDoc(doc(db, "users", uid), { password: deleteField() }, { merge: true });
 }
 
 export async function recordLastActiveNow(): Promise<void> {
@@ -644,13 +647,16 @@ export async function setOnboardingComplete(): Promise<void> {
   await setDoc(doc(db, "users", uid, "meta", "state"), { onboarding_complete: true, onboarding_completed_at: serverTimestamp() }, { merge: true });
 }
 
+const MODES: Mode[] = ["home", "hostel", "office", "travel"];
+
 export async function getMode(): Promise<Mode> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
   await migrateMetaDocsToState(uid);
+  await ensureSeeded(uid); // a new account has no place until then
   const snap = await getDoc(doc(db, "users", uid, "meta", "state"));
   const m = (snap.data() as any)?.mode;
-  return m === "home" || m === "hostel" ? m : "hostel";
+  return MODES.includes(m) ? m : "hostel";
 }
 
 export async function setMode(mode: Mode): Promise<void> {
@@ -704,7 +710,9 @@ export async function getDetoxStreak(): Promise<number> {
     entriesMap.set(d.id, d.data());
   }
 
+  const resetDate = await getStreakResetDate(uid);
   const checkDetoxDaySuccess = (dayKey: string): boolean => {
+    if (dayKey <= resetDate) return false;
     const data = entriesMap.get(dayKey);
     if (!data) return false;
     const isDetox = Boolean(data.isDetoxDay);
@@ -796,6 +804,7 @@ interface HabitCacheState {
   todayEntry: DailyProgressEntry | null;
   modeStreaks: Map<Mode, number>;
   overallStreak: number | null;
+  streakResetDate: string | null | undefined;
   lastFetchedAt: number;
 }
 
@@ -805,17 +814,292 @@ const habitCache: HabitCacheState = {
   todayEntry: null,
   modeStreaks: new Map(),
   overallStreak: null,
+  streakResetDate: undefined,
   lastFetchedAt: 0,
 };
 
+/** The account the cache belongs to. `requireUid` clears it when the account changes. */
+let habitCacheUid: string | null = null;
+
+/** Goes up with every change, so a read that began before one doesn't put the old data back. */
+let habitChanges = 0;
+
 export function invalidateHabitsCache(): void {
+  habitChanges++;
   habitCache.allHabits = null;
   habitCache.todayHabits.clear();
   habitCache.todayEntry = null;
   habitCache.modeStreaks.clear();
   habitCache.overallStreak = null;
+  habitCache.streakResetDate = undefined;
   habitCache.lastFetchedAt = 0;
 }
+
+/** Days up to and including this date don't count towards current streaks ("Start over"). */
+async function getStreakResetDate(uid: string): Promise<string> {
+  if (habitCache.streakResetDate === undefined) {
+    const snap = await getDoc(metaStateRef(getFirestoreDb(), uid));
+    habitCache.streakResetDate = (snap.data() as any)?.streak_reset_date ?? null;
+  }
+  return habitCache.streakResetDate ?? "";
+}
+
+const DAILY_LOG_COLLECTIONS = [
+  "entries",
+  "metrics_daily",
+  "urge_logs",
+  "urge_sessions",
+  "relapse_events",
+  "relapse_days",
+  "deep_work_sessions",
+  "time_block_logs",
+  "daily_reset",
+  "body_exercise",
+  "diet_meals",
+  "health_meals",
+  "diet_days",
+  "water_logs",
+  "step_days",
+  "health_workouts",
+  "sleep_logs",
+  "energy_checks",
+  "spiritual",
+  "interventions",
+  "insight_snapshots",
+];
+
+const FIRST_DAY_COLLECTIONS = [
+  "habits",
+  "challenges",
+  "challenge_logs",
+  "challenge_completion_history",
+  "achievements",
+  "coach_daily_chats",
+  "deep_work_tasks",
+  "time_blocks",
+  "body_weights",
+  "weight_logs",
+  "coach_reports",
+  "health_coach_actions",
+  "app_open_events",
+];
+
+/** Reads from the server on purpose: an offline read looks like an empty collection. */
+async function deleteUserDocs(
+  uid: string,
+  name: string,
+  shouldDelete: (id: string) => boolean = () => true,
+): Promise<void> {
+  const { db } = userRoot(uid);
+  const snap = await getDocsFromServer(collection(db, "users", uid, name));
+  const refs = snap.docs.filter((d) => shouldDelete(d.id)).map((d) => d.ref);
+  for (let i = 0; i < refs.length; i += 400) {
+    const batch = writeBatch(db);
+    refs.slice(i, i + 400).forEach((ref) => batch.delete(ref));
+    await batch.commit();
+  }
+}
+
+/** Firestore side of "Start over". Only runs after the user types RESET. */
+export async function resetCloudProgress(scope: StartOverScope): Promise<void> {
+  const uid = await requireUid();
+  const { db } = userRoot(uid);
+  const stateRef = metaStateRef(db, uid);
+  const stateSnap = await getDocFromServer(stateRef);
+  const state = (stateSnap.data() as any) ?? {};
+
+  if (scope !== "streaks") {
+    await Promise.all(DAILY_LOG_COLLECTIONS.map((c) => deleteUserDocs(uid, c)));
+    await deleteUserDocs(
+      uid,
+      "spiritual_v2",
+      (id) =>
+        id.startsWith("prayers_") ||
+        id.startsWith("adhkar_") ||
+        id === "tasbih" ||
+        (scope === "everything" && id !== "settings"),
+    );
+  }
+
+  if (scope === "everything") {
+    await Promise.all(FIRST_DAY_COLLECTIONS.map((c) => deleteUserDocs(uid, c)));
+    await deleteUserDocs(uid, "meta");
+    await setDoc(stateRef, {
+      mode: state.mode ?? "hostel",
+      onboarding_complete: true,
+      updatedAt: serverTimestamp(),
+    });
+    seededUsersCache.delete(uid);
+    invalidateHabitsCache();
+    await ensureSeeded(uid);
+    return;
+  }
+
+  const batch = writeBatch(db);
+  batch.set(
+    stateRef,
+    {
+      // After "history" there are no old days left to ignore, so today can count again.
+      streak_reset_date: scope === "streaks" ? todayISO() : null,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+  batch.set(
+    doc(db, "users", uid, "challenges", "state"),
+    { currentProgress: 0, lastCompletedDate: null, updatedAt: serverTimestamp() },
+    { merge: true },
+  );
+  await batch.commit();
+  invalidateHabitsCache();
+}
+
+/** Thrown when there is no answer from the server: the change is kept and sent once back online. */
+export class SavePendingError extends Error {
+  /** `keptOnPhone`: also stored on the phone, so it survives closing the app. */
+  constructor(readonly keptOnPhone = false) {
+    super("Waiting for a connection");
+    this.name = "SavePendingError";
+  }
+}
+
+const SAVE_WAIT_MS = 8000;
+
+/** Offline, a Firestore write never settles, so stop waiting for it after a while. */
+async function confirmSaved(write: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new SavePendingError()), SAVE_WAIT_MS);
+  });
+  try {
+    await Promise.race([write, late]);
+  } finally {
+    clearTimeout(timer);
+    write.catch((e) => console.warn("Habit change was not saved:", e));
+  }
+}
+
+/** Runs tasks one after another, so each reads what the one before it saved. */
+function createQueue() {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    const run = last.then(task);
+    last = run.catch(() => {});
+    return run;
+  };
+}
+
+// ─── Ticks and new habits kept on the phone until the server has them ───
+
+const PENDING_KEY = "@detox_pending_habits_v1";
+
+type PendingChange = { at: string } & (
+  | { kind: "add"; habit: Record<string, unknown> & { id: number } }
+  | {
+      kind: "tick";
+      habitId: number;
+      day: string;
+      mode?: Mode;
+      tier?: HabitDifficultyTier;
+      steps: number;
+    }
+);
+
+const inPendingOrder = createQueue();
+let pendingSeq = 0;
+
+async function readPending(): Promise<Record<string, PendingChange>> {
+  try {
+    return JSON.parse((await Storage.getItem(PENDING_KEY)) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+
+type NewPendingChange =
+  | Omit<Extract<PendingChange, { kind: "add" }>, "at">
+  | Omit<Extract<PendingChange, { kind: "tick" }>, "at">;
+
+/** Waits for the server; until it answers, the change is also stored on the phone. */
+async function confirmKept(
+  key: string,
+  change: NewPendingChange,
+  write: Promise<void>,
+): Promise<void> {
+  const at = `${Date.now()}_${String(++pendingSeq).padStart(6, "0")}`;
+  const kept = inPendingOrder(async () => {
+    const all = await readPending();
+    all[key] = { ...change, at } as PendingChange;
+    await Storage.setItem(PENDING_KEY, JSON.stringify(all));
+  }).then(
+    () => true,
+    () => false,
+  );
+  const forget = () => forgetPending(key, at);
+  const settled = write.then(forget, async (e) => {
+    await forget();
+    throw e;
+  });
+  try {
+    await confirmSaved(settled);
+  } catch (e) {
+    throw e instanceof SavePendingError ? new SavePendingError(await kept) : e;
+  }
+}
+
+/** `at` is given when a newer change of the same habit must stay. */
+async function forgetPending(key: string, at?: string): Promise<void> {
+  await inPendingOrder(async () => {
+    const all = await readPending();
+    if (!all[key] || (at && all[key].at !== at)) return;
+    delete all[key];
+    await Storage.setItem(PENDING_KEY, JSON.stringify(all));
+  }).catch(() => {});
+}
+
+let pendingResentFor: string | null = null;
+
+/** Once per launch: sends what was still waiting when the app was last closed. */
+async function resendPendingChanges(uid: string): Promise<void> {
+  if (pendingResentFor === uid) return;
+  pendingResentFor = uid;
+  const { db } = userRoot(uid);
+  const waiting = Object.entries(await readPending()).sort(([, a], [, b]) =>
+    a.at.localeCompare(b.at),
+  );
+  for (const [key, change] of waiting) {
+    try {
+      if (change.kind === "add") {
+        const ref = doc(db, "users", uid, "habits", String(change.habit.id));
+        if ((await getDoc(ref)).exists()) {
+          await forgetPending(key, change.at);
+          continue;
+        }
+        const write = setDoc(ref, change.habit);
+        invalidateHabitsCache();
+        await confirmKept(key, { kind: "add", habit: change.habit }, write);
+      } else {
+        await setHabitSteps(
+          change.habitId,
+          change.day,
+          change.mode,
+          () => ({ steps: change.steps }),
+          change.tier,
+        );
+      }
+    } catch (e) {
+      if (!(e instanceof SavePendingError)) {
+        console.warn("A change made offline could not be sent yet:", e);
+        pendingResentFor = null; // try again on the next load
+      }
+      return;
+    }
+  }
+}
+
+const inToggleOrder = createQueue();
+const inXpOrder = createQueue();
+const inChallengeOrder = createQueue();
 
 export async function addHabit(
   habit: Pick<Habit, "name"> & {
@@ -828,6 +1112,8 @@ export async function addHabit(
     detoxOnly?: boolean;
     difficultyLevels?: HabitDifficultyLevels;
     timeSlot?: TimeSlot;
+    customLifeArea?: string;
+    customLook?: boolean;
     stackedAfterHabitId?: number;
     stackAnchorName?: string;
     prerequisiteHabitIds?: number[];
@@ -875,14 +1161,20 @@ export async function addHabit(
   };
   if (habit.difficultyLevels) docPayload.difficultyLevels = habit.difficultyLevels;
   if (habit.timeSlot) docPayload.timeSlot = habit.timeSlot;
+  if (habit.customLook) docPayload.customLook = true;
+  if (habit.customLifeArea) docPayload.customLifeArea = habit.customLifeArea;
   if (habit.stackedAfterHabitId != null) docPayload.stackedAfterHabitId = habit.stackedAfterHabitId;
   if (habit.stackAnchorName) docPayload.stackAnchorName = habit.stackAnchorName;
   if (habit.prerequisiteHabitIds?.length) docPayload.prerequisiteHabitIds = habit.prerequisiteHabitIds;
   if (habit.usefulnessRating != null) docPayload.usefulnessRating = habit.usefulnessRating;
   if (habit.achievementCategory) docPayload.achievementCategory = habit.achievementCategory;
 
-  await setDoc(doc(db, "users", uid, "habits", String(id)), sanitizeFirestoreData(docPayload));
+  const write = setDoc(
+    doc(db, "users", uid, "habits", String(id)),
+    sanitizeFirestoreData(docPayload),
+  );
   invalidateHabitsCache();
+  await confirmKept(`add_${id}`, { kind: "add", habit: sanitizeFirestoreData(docPayload) }, write);
   return id;
 }
 
@@ -931,15 +1223,15 @@ export async function getAllHabits(
   );
   const active = snap.docs
     .map((d) => d.data() as Habit & { deleted?: boolean })
-    .filter((h) => h?.deleted !== true && (includeArchived || !h?.archived)) as Habit[];
+    .filter((h) => h?.deleted !== true) as Habit[];
 
+  // Cache archived habits too, so the result never depends on which caller ran first.
   habitCache.allHabits = active;
   habitCache.lastFetchedAt = Date.now();
 
-  if (mode) {
-    return active.filter((h) => h.mode === mode);
-  }
-  return active;
+  return active.filter(
+    (h) => (includeArchived || !h.archived) && (!mode || h.mode === mode),
+  );
 }
 
 export async function getHabitById(id: number): Promise<Habit | null> {
@@ -958,7 +1250,8 @@ export function sanitizeFirestoreData<T>(data: T): T {
   if (Array.isArray(data)) {
     return data.map(sanitizeFirestoreData) as unknown as T;
   }
-  if (typeof data === "object" && !(data instanceof Timestamp) && !(data instanceof Date)) {
+  // Plain objects only: copying a Timestamp, Date or serverTimestamp() would destroy it.
+  if (typeof data === "object" && Object.getPrototypeOf(data) === Object.prototype) {
     const cleaned: any = {};
     for (const [key, value] of Object.entries(data)) {
       if (value !== undefined) {
@@ -984,6 +1277,8 @@ export async function updateHabit(
       | "detoxOnly"
       | "difficultyLevels"
       | "timeSlot"
+      | "customLifeArea"
+      | "customLook"
       | "stackedAfterHabitId"
       | "stackAnchorName"
       | "prerequisiteHabitIds"
@@ -1002,17 +1297,27 @@ export async function updateHabit(
   if (updates.icon && typeof updates.icon === "object") {
     rawPatch.icon = JSON.stringify(updates.icon);
   }
-  const patch = sanitizeFirestoreData(rawPatch);
-  await setDoc(doc(db, "users", uid, "habits", String(id)), patch, { merge: true });
+  const patch: any = sanitizeFirestoreData(rawPatch);
+  // A field passed as undefined was cleared by the user
+  for (const key of Object.keys(updates)) {
+    if (updates[key as keyof typeof updates] === undefined) patch[key] = deleteField();
+  }
+  // mergeFields replaces each field whole, so a removed difficulty level is really gone
+  const write = setDoc(doc(db, "users", uid, "habits", String(id)), patch, {
+    mergeFields: Object.keys(patch),
+  });
   invalidateHabitsCache();
+  await confirmSaved(write);
 }
 
 export async function deleteHabit(id: number): Promise<void> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
   // Soft delete (keeps old entries coherent). UI will stop showing it.
-  await setDoc(doc(db, "users", uid, "habits", String(id)), { deleted: true, deletedAt: serverTimestamp() }, { merge: true });
+  const write = setDoc(doc(db, "users", uid, "habits", String(id)), { deleted: true, deletedAt: serverTimestamp() }, { merge: true });
   invalidateHabitsCache();
+  void forgetPending(`add_${id}`);
+  await confirmSaved(write);
 }
 
 export function getMotivationalMessage(percentage: number, pendingCount: number): string {
@@ -1031,18 +1336,45 @@ export function getMotivationalMessage(percentage: number, pendingCount: number)
   return "The journey begins with a single step. Complete your first habit today to get the momentum going!";
 }
 
+/** The last day the server said had no entry yet, as `uid_day`. */
+let emptyDay: string | null = null;
+
+/**
+ * A day's saved entry, or null when it has none. Offline, Firestore can't tell "none" from
+ * "unknown" and throws; a day already seen empty is still empty, so its first tick can be kept.
+ */
+async function readDay(uid: string, day: string): Promise<Record<string, any> | null> {
+  const key = `${uid}_${day}`;
+  try {
+    const snap = await getDoc(doc(userRoot(uid).db, "users", uid, "entries", day));
+    if (snap.exists()) {
+      if (emptyDay === key) emptyDay = null;
+      return snap.data();
+    }
+    emptyDay = key;
+    return null;
+  } catch (e) {
+    if (emptyDay === key) return null;
+    throw e;
+  }
+}
+
 export async function getDailyEntry(date?: string, forceRefresh = false): Promise<DailyProgressEntry | null> {
+  const uid = await requireUid();
   const day = date ?? todayISO();
   const isToday = day === todayISO();
-  if (!forceRefresh && isToday && habitCache.todayEntry && Date.now() - habitCache.lastFetchedAt < 60000) {
+  if (
+    !forceRefresh &&
+    isToday &&
+    habitCache.todayEntry?.date === day &&
+    Date.now() - habitCache.lastFetchedAt < 60000
+  ) {
     return habitCache.todayEntry;
   }
-  const uid = await requireUid();
-  const { db } = userRoot(uid);
-  const snap = await getDoc(doc(db, "users", uid, "entries", day));
-  if (!snap.exists()) return null;
-  const data = snap.data() as DailyProgressEntry;
-  if (isToday) {
+  const changesBefore = habitChanges;
+  const data = (await readDay(uid, day)) as DailyProgressEntry | null;
+  if (!data) return null;
+  if (isToday && changesBefore === habitChanges) {
     habitCache.todayEntry = data;
   }
   return data;
@@ -1053,7 +1385,16 @@ export async function getTodayHabits(
   isDetox = false,
   forceRefresh = false,
   targetDate?: string,
-): Promise<(Habit & { completed: number; completedTier?: HabitDifficultyTier })[]> {
+): Promise<
+  (Habit & {
+    completed: number;
+    completedTier?: HabitDifficultyTier;
+    steps?: number;
+    autoSteps?: number;
+    /** Namaz on an Excused day: shown, but left out of the score. */
+    excused?: boolean;
+  })[]
+> {
   const uid = await requireUid();
   const day = targetDate ?? todayISO();
   const isToday = day === todayISO();
@@ -1065,6 +1406,7 @@ export async function getTodayHabits(
   }
 
   await ensureSeeded(uid);
+  await resendPendingChanges(uid);
   const { db } = userRoot(uid);
 
   const habitsQ = mode
@@ -1080,11 +1422,9 @@ export async function getTodayHabits(
       orderBy("createdAt", "asc"),
     );
 
+  const changesBefore = habitChanges;
   // Parallel fetch: habits and daily entry document in ONE roundtrip
-  const [habitsSnap, dayDoc] = await Promise.all([
-    getDocs(habitsQ),
-    getDoc(doc(db, "users", uid, "entries", day)),
-  ]);
+  const [habitsSnap, dayData] = await Promise.all([getDocs(habitsQ), readDay(uid, day)]);
 
   const rawHabits = habitsSnap.docs
     .map((d) => d.data() as any)
@@ -1092,40 +1432,46 @@ export async function getTodayHabits(
 
   // When Detox is OFF: hide detoxOnly tasks (they only activate during Detox).
   // When Detox is ON: show ALL mode habits PLUS any detoxOnly tasks!
-  const habits = rawHabits.filter((h) => {
-    if (h.detoxOnly) {
-      return isDetox;
-    }
-    return true;
-  });
+  const activeIds = new Set(rawHabits.map((h) => Number(h.id)));
+  const habits = (await habitsOnDay(uid, day, rawHabits, dayData?.habits)).filter(
+    (h) => activeIds.has(Number(h.id)) && (!h.detoxOnly || isDetox),
+  );
 
-  const dayData = dayDoc.exists() ? (dayDoc.data() as any) : null;
-  if (dayData && isToday) {
+  if (dayData && isToday && changesBefore === habitChanges) {
     habitCache.todayEntry = dayData as DailyProgressEntry;
   }
 
-  const dayHabitsMap = new Map<number, { completed: boolean; completedTier?: HabitDifficultyTier }>();
+  const dayHabitsMap = new Map<
+    number,
+    Pick<DailyHabitEntry, "completed" | "completedTier" | "steps" | "autoSteps">
+  >();
   if (Array.isArray(dayData?.habits)) {
     for (const h of dayData.habits) {
       if (h?.id != null) {
         dayHabitsMap.set(Number(h.id), {
           completed: Boolean(h.completed),
           completedTier: h.completedTier,
+          steps: h.steps,
+          autoSteps: h.autoSteps,
         });
       }
     }
   }
 
+  const excused = await namazExcusedOn(day);
   const entries = habits.map((h) => {
     const record = dayHabitsMap.get(h.id);
     return {
       ...h,
+      ...(excused && isNamaz(h) ? { excused: true } : {}),
       completed: record?.completed ? 1 : 0,
       completedTier: record?.completedTier,
+      steps: record?.completed ? Math.max(1, h.targetPerDay ?? 1) : (record?.steps ?? 0),
+      autoSteps: record?.autoSteps ?? 0,
     };
   });
 
-  if (isToday) {
+  if (isToday && changesBefore === habitChanges) {
     habitCache.todayHabits.set(cacheKey, entries);
     habitCache.lastFetchedAt = Date.now();
   }
@@ -1133,6 +1479,54 @@ export async function getTodayHabits(
   return entries;
 }
 
+const isNamaz = (h: { name?: string }) => habitSource(h.name ?? "") === "prayer";
+
+const namazExcusedOn = async (day: string) => isExcusedDay(await getDeenSettings(), day);
+
+/**
+ * Days that neither count nor break a streak: Namaz was excused and there was no other habit
+ * to do. With other habits, the day is judged by those.
+ */
+async function getNeutralDays(uid: string): Promise<(day: string, entry?: any) => boolean> {
+  const settings = await getDeenSettings();
+  if (!settings.excusedDaysEnabled && settings.excusedRanges.length === 0) return () => false;
+  const { db } = userRoot(uid);
+  const snap = await getDocs(collection(db, "users", uid, "habits"));
+  const onlyNamaz = snap.docs
+    .map((d) => d.data() as any)
+    .filter((h) => h?.deleted !== true && !h?.archived)
+    .every(isNamaz);
+  return (day, entry) =>
+    isExcusedDay(settings, day) && (entry ? Number(entry.totalHabits) === 0 : onlyNamaz);
+}
+
+/** Longest run of days in a row; neutral days in between don't break it. */
+function longestRun(dates: string[], neutral: (day: string) => boolean): number {
+  let longest = 0;
+  let current = 0;
+  let previous = "";
+  for (const day of Array.from(new Set(dates)).sort()) {
+    let next = previous && addCalendarDays(previous, 1);
+    while (next && next < day && neutral(next)) next = addCalendarDays(next, 1);
+    current = next === day ? current + 1 : 1;
+    longest = Math.max(longest, current);
+    previous = day;
+  }
+  return longest;
+}
+
+/** Tells Deen about a Namaz or Quran habit ticked by hand. Never delays or fails the tick. */
+function tellDeen({ byHand, name, day, steps, target }: TickResult): void {
+  if (!byHand) return;
+  import("@/lib/spiritual/habitToDeen")
+    .then((m) => m.applyHabitToDeen({ name, day, steps, target }))
+    .catch((e) => console.warn("Deen was not updated from the habit:", e));
+}
+
+/**
+ * Ticks run one at a time: a day's ticks share one document, so two quick taps
+ * would otherwise both start from the same copy and the second would undo the first.
+ */
 export async function toggleHabit(
   habitId: number,
   targetDate?: string,
@@ -1140,6 +1534,140 @@ export async function toggleHabit(
   tier?: HabitDifficultyTier,
   explicitCompleted?: boolean,
 ): Promise<boolean> {
+  const result = await inToggleOrder(() =>
+    writeHabitToggle(habitId, targetDate, activeMode, tier, explicitCompleted),
+  );
+  if (!result) return false;
+  tellDeen(result);
+  await confirmTick(habitId, activeMode, tier, result);
+  return result.completed;
+}
+
+type StepChange = (current: { steps: number; autoSteps: number }) => {
+  steps: number;
+  autoSteps?: number;
+} | null;
+
+/**
+ * Counts a habit done several times a day (Namaz 3 of 5). `change` gets the saved count and
+ * returns the new one, or null to leave it. Returns false when nothing changed.
+ */
+export async function setHabitSteps(
+  habitId: number,
+  day: string,
+  mode: Mode | undefined,
+  change: StepChange,
+  tier?: HabitDifficultyTier,
+): Promise<boolean> {
+  const result = await inToggleOrder(() =>
+    writeHabitToggle(habitId, day, mode, tier, undefined, change),
+  );
+  if (!result) return false;
+  tellDeen(result);
+  await confirmTick(habitId, mode, tier, result);
+  // Keep `users/{uid}/months/{YYYY-MM}` compact rollup in sync (non-blocking)
+  void import("@/lib/monthsRollup")
+    .then((m) =>
+      m.recordHabitMonthMark({
+        habitId,
+        isoDate: day,
+        done: Boolean(result.completed),
+        place: mode,
+      }),
+    )
+    .catch(() => {});
+  // Keep `users/{uid}/days/{YYYY-MM-DD}` canonical daily snapshot in sync (non-blocking)
+  void import("@/lib/schema/canonicalSync")
+    .then((m) =>
+      m.syncCanonicalDayDoc(day, {
+        place: mode ?? "hostel",
+        habits: {
+          [String(habitId)]: {
+            n: Number(result.steps ?? (result.completed ? 1 : 0)),
+            of: 1,
+            ...(tier ? { tier } : {}),
+          },
+        },
+      }),
+    )
+    .catch(() => {});
+  return true;
+}
+
+async function confirmTick(
+  habitId: number,
+  mode: Mode | undefined,
+  tier: HabitDifficultyTier | undefined,
+  { day, steps, write }: TickResult,
+): Promise<void> {
+  try {
+    await confirmKept(
+      `tick_${day}_${habitId}`,
+      { kind: "tick", habitId, day, mode, tier, steps },
+      write,
+    );
+  } catch (err) {
+    if (!(err instanceof SavePendingError)) invalidateHabitsCache();
+    throw err;
+  }
+}
+
+type TickResult = {
+  completed: boolean;
+  day: string;
+  steps: number;
+  write: Promise<void>;
+  name: string;
+  target: number;
+  /** Ticked by the user, not by a log in Deen, Fitness, Focus or Diet. */
+  byHand: boolean;
+};
+
+/**
+ * The habits a past day is judged by: those that existed then, even if paused or deleted since.
+ * Habits added later would otherwise lower a day that was already finished.
+ */
+async function habitsOnDay(
+  uid: string,
+  day: string,
+  current: Habit[],
+  recorded: DailyHabitEntry[] | undefined,
+  tickedId?: number,
+): Promise<Habit[]> {
+  if (day >= todayISO()) return current;
+  const list = Array.isArray(recorded) ? recorded : [];
+  const done = new Set(list.filter((h) => h.completed).map((h) => Number(h.id)));
+  const existed = (h: Habit) => String(h.createdAt ?? "").slice(0, 10) <= day;
+  const placesWithHistory = new Set(current.filter(existed).map((h) => h.mode ?? "home"));
+  const then = current.filter(
+    (h) =>
+      existed(h) ||
+      done.has(Number(h.id)) ||
+      Number(h.id) === Number(tickedId) ||
+      // Filling in days from before the app was used: judge by the habits of now
+      !placesWithHistory.has(h.mode ?? "home"),
+  );
+  const known = new Set(current.map((h) => Number(h.id)));
+  const { db } = userRoot(uid);
+  const gone = await Promise.all(
+    list
+      .filter((h) => h?.id != null && !known.has(Number(h.id)))
+      .map((h) => getDoc(doc(db, "users", uid, "habits", String(h.id))).catch(() => null)),
+  );
+  return [
+    ...then,
+    ...gone.filter((snap) => snap?.exists()).map((snap) => snap!.data() as Habit),
+  ];
+}
+
+async function writeHabitToggle(
+  habitId: number,
+  targetDate?: string,
+  activeMode?: Mode,
+  tier?: HabitDifficultyTier,
+  explicitCompleted?: boolean,
+  change?: StepChange,
+): Promise<TickResult | null> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
   const day = targetDate ?? todayISO();
@@ -1157,27 +1685,31 @@ export async function toggleHabit(
   // 1. Read existing single daily document
   let existingData: any = null;
   try {
-    const entrySnap = await getDoc(entryRef);
-    if (entrySnap.exists()) {
-      existingData = entrySnap.data();
-    }
+    existingData = await readDay(uid, day);
   } catch (err) {
     console.warn("Failed to get daily entry for toggle:", err);
+    // Saving without knowing the day's other ticks would erase them
+    if (habitCache.todayEntry?.date !== day) throw err;
   }
 
   // Also check memory cache if getDoc didn't return or was empty on today
-  if (!existingData && day === todayISO() && habitCache.todayEntry) {
+  // (the date check stops yesterday's ticks being copied into a new day after midnight)
+  if (!existingData && habitCache.todayEntry?.date === day) {
     existingData = habitCache.todayEntry;
   }
 
-  const isDetox = Boolean(existingData?.isDetoxDay ?? (await getDetoxEnabled().catch(() => false)));
+  // Detox being on now says nothing about an earlier day
+  const isDetox = Boolean(
+    existingData?.isDetoxDay ??
+      (day === todayISO() && (await getDetoxEnabled().catch(() => false))),
+  );
 
-  // Filter habits for the active mode (include detoxOnly tasks if detox is active)
-  const modeHabits = allHabits.filter((h) => {
-    if ((h.mode ?? "home") !== currentMode) return false;
-    if (h.detoxOnly && !isDetox) return false;
-    return true;
-  });
+  // Habits of a place that day (include detoxOnly tasks if detox is active)
+  const dayHabits = await habitsOnDay(uid, day, allHabits, existingData?.habits, habitId);
+  const excused = await namazExcusedOn(day);
+  const habitsOf = (place: Mode) =>
+    dayHabits.filter((h) => (h.mode ?? "home") === place && (!h.detoxOnly || isDetox));
+  const modeHabits = habitsOf(currentMode);
 
   const existingHabitsList: DailyHabitEntry[] = Array.isArray(existingData?.habits) ? existingData.habits : [];
 
@@ -1193,6 +1725,8 @@ export async function toggleHabit(
       if (eh.completedTier) {
         entryObj.completedTier = eh.completedTier;
       }
+      if (eh.steps != null) entryObj.steps = eh.steps;
+      if (eh.autoSteps != null) entryObj.autoSteps = eh.autoSteps;
       existingMap.set(Number(eh.id), entryObj);
     }
   }
@@ -1212,9 +1746,21 @@ export async function toggleHabit(
 
   // Determine target habit toggle state
   const currentEntry = existingMap.get(Number(habitId));
-  const nextCompleted = explicitCompleted !== undefined
-    ? explicitCompleted
-    : (currentEntry ? !currentEntry.completed : true);
+  const target = Math.max(1, targetHabit?.targetPerDay ?? 1);
+  const currentSteps = currentEntry?.completed ? target : (currentEntry?.steps ?? 0);
+  let autoSteps = currentEntry?.autoSteps;
+  let nextSteps: number;
+  let byHand = true;
+  if (change) {
+    const next = change({ steps: currentSteps, autoSteps: autoSteps ?? 0 });
+    if (!next) return null;
+    nextSteps = Math.max(0, Math.min(target, next.steps));
+    byHand = next.autoSteps === undefined;
+    autoSteps = next.autoSteps ?? autoSteps;
+  } else {
+    nextSteps = (explicitCompleted ?? !currentEntry?.completed) ? target : 0;
+  }
+  const nextCompleted = nextSteps >= target;
 
   const updatedTarget: DailyHabitEntry = {
     id: Number(habitId),
@@ -1222,52 +1768,35 @@ export async function toggleHabit(
     completed: nextCompleted,
     time: nextCompleted ? toggledAt : null,
   };
+  if (target > 1) updatedTarget.steps = nextSteps;
+  if (autoSteps != null) updatedTarget.autoSteps = autoSteps;
   if (nextCompleted) {
     updatedTarget.completedTier = tier ?? currentEntry?.completedTier ?? "standard";
   }
   existingMap.set(Number(habitId), updatedTarget);
 
-  const updatedHabits: DailyHabitEntry[] = Array.from(existingMap.values());
+  const entryPayload = scoreDay({
+    day,
+    entries: Array.from(existingMap.values()),
+    dayHabits,
+    currentMode,
+    isDetox,
+    excused,
+  });
 
-  // Root-level metrics for active mode
-  const activeModeHabitIds = new Set(modeHabits.map((h) => Number(h.id)));
-  const totalHabits = modeHabits.length;
-  const checkedHabits = updatedHabits.filter(
-    (h) => activeModeHabitIds.has(Number(h.id)) && h.completed
-  ).length;
-  const leftHabits = Math.max(0, totalHabits - checkedHabits);
-  const completionPercentage = totalHabits > 0 ? Math.round((checkedHabits / totalHabits) * 100) : 0;
-  const motivationalMessage = getMotivationalMessage(completionPercentage, leftHabits);
-
-  const entryPayload: DailyProgressEntry = {
-    date: day,
-    mode: currentMode,
-    isDetoxDay: isDetox,
-    totalHabits,
-    checkedHabits,
-    leftHabits,
-    completionPercentage,
-    motivationalMessage,
-    habits: updatedHabits,
-  };
-
-  // 2. Persist to Firestore
-  try {
-    await setDoc(
-      entryRef,
-      sanitizeFirestoreData({
-        ...entryPayload,
-        updatedAt: serverTimestamp(),
-      }),
-      { merge: true },
-    );
-  } catch (err) {
-    console.error("Failed to setDoc daily entry for toggle:", err);
-    throw err;
-  }
+  // 2. Persist to Firestore (toggleHabit waits for the answer; the next tick needn't)
+  const write = setDoc(
+    entryRef,
+    sanitizeFirestoreData({
+      ...entryPayload,
+      updatedAt: serverTimestamp(),
+    }),
+    { merge: true },
+  );
 
   // 3. Directly update in-memory cache so subsequent reads reflect this immediately!
   if (day === todayISO()) {
+    habitChanges++;
     habitCache.todayEntry = entryPayload;
     // Update todayHabits for all cached modes
     for (const [cacheKey, list] of habitCache.todayHabits.entries()) {
@@ -1275,7 +1804,13 @@ export async function toggleHabit(
         cacheKey,
         list.map((h) =>
           Number(h.id) === Number(habitId)
-            ? { ...h, completed: nextCompleted ? 1 : 0, completedTier: nextCompleted ? updatedTarget.completedTier : undefined }
+            ? {
+              ...h,
+              completed: nextCompleted ? 1 : 0,
+              completedTier: updatedTarget.completedTier,
+              steps: nextSteps,
+              autoSteps: autoSteps ?? 0,
+            }
             : h
         ),
       );
@@ -1287,36 +1822,107 @@ export async function toggleHabit(
     invalidateHabitsCache();
   }
 
-  // Auto-progress sequential challenges based on daily habit checklist threshold (>= 50%)
-  syncAutoChallengeProgress(uid, entryPayload).catch((err) => {
-    console.warn("Failed to auto progress challenge:", err);
-  });
+  if (day === todayISO()) {
+    import("@/lib/smartNotifications")
+      .then((m) => m.refreshHabitAlertsSoon())
+      .catch(() => { });
+  }
 
   // Update user progression + monthly achievements (best-effort).
-  updateUserProgressAfterToggle(nextCompleted).catch(() => { });
-  return nextCompleted;
+  const wasCompleted = Boolean(currentEntry?.completed);
+  const completedDelta = Number(nextCompleted) - Number(wasCompleted);
+  write
+    .then(() => (completedDelta !== 0 ? updateUserProgressAfterToggle(completedDelta) : undefined))
+    .catch(() => { });
+  return {
+    completed: nextCompleted,
+    day,
+    steps: nextSteps,
+    write,
+    name: targetHabit?.name ?? habitName,
+    target,
+    byHand,
+  };
 }
 
-async function updateUserProgressAfterToggle(completedNow: boolean): Promise<void> {
+/** A day's document: its ticks and how many habits of its best place were done. */
+function scoreDay(input: {
+  day: string;
+  entries: DailyHabitEntry[];
+  dayHabits: Habit[];
+  currentMode: Mode;
+  isDetox: boolean;
+  excused: boolean;
+}): DailyProgressEntry {
+  const { day, dayHabits, currentMode, isDetox, excused } = input;
+  const namazIds = new Set(excused ? dayHabits.filter(isNamaz).map((h) => Number(h.id)) : []);
+  const entries = input.entries.map(({ excused: _, ...h }) =>
+    namazIds.has(Number(h.id)) ? { ...h, excused: true } : h,
+  );
+
+  // The day is judged by the place that went best, so a finished day at home isn't
+  // lost by ticking one habit at the office. The current place wins a tie.
+  const doneIds = new Set(entries.filter((h) => h.completed).map((h) => Number(h.id)));
+  const scoreOf = (place: Mode) => {
+    const placeHabits = dayHabits.filter(
+      (h) =>
+        (h.mode ?? "home") === place &&
+        (!h.detoxOnly || isDetox) &&
+        !namazIds.has(Number(h.id)),
+    );
+    const checked = placeHabits.filter((h) => doneIds.has(Number(h.id))).length;
+    return { place, checked, total: placeHabits.length };
+  };
+  const rateOf = (s: { checked: number; total: number }) => (s.total > 0 ? s.checked / s.total : 0);
+  const best = Array.from(new Set(dayHabits.map((h) => (h.mode ?? "home") as Mode)))
+    .map(scoreOf)
+    .reduce((a, b) => (rateOf(b) > rateOf(a) ? b : a), scoreOf(currentMode));
+  const leftHabits = Math.max(0, best.total - best.checked);
+  const completionPercentage = best.total > 0 ? Math.round((best.checked / best.total) * 100) : 0;
+
+  return {
+    date: day,
+    mode: best.place,
+    isDetoxDay: isDetox,
+    totalHabits: best.total,
+    checkedHabits: best.checked,
+    leftHabits,
+    completionPercentage,
+    motivationalMessage: getMotivationalMessage(completionPercentage, leftHabits),
+    habits: entries,
+  };
+}
+
+/** Works out today's score again after Excused days was switched. */
+export async function recountToday(): Promise<void> {
   const uid = await requireUid();
-  const { db } = userRoot(uid);
-  const stateRef = doc(db, "users", uid, "meta", "state");
-  try {
-    const snap = await getDoc(stateRef);
-    const cur = (snap.data() as any)?.user_level?.xp ?? 0;
-    const xp = Math.max(0, cur + (completedNow ? 8 : 0));
-    const rank =
-      xp >= 2000
-        ? "pro"
-        : xp >= 900
-          ? "advanced"
-          : xp >= 250
-            ? "intermediate"
-            : "beginner";
-    await setDoc(stateRef, { user_level: { xp, rank, updatedAt: serverTimestamp() } }, { merge: true });
-  } catch (e) {
-    console.warn("Failed to update user progression:", e);
-  }
+  await inToggleOrder(async () => {
+    const day = todayISO();
+    const ref = doc(userRoot(uid).db, "users", uid, "entries", day);
+    const entry = (await getDoc(ref)).data() as DailyProgressEntry | undefined;
+    if (entry?.habits) {
+      const next = scoreDay({
+        day,
+        entries: entry.habits,
+        dayHabits: await getAllHabits(),
+        currentMode: await getMode(),
+        isDetox: Boolean(entry.isDetoxDay),
+        excused: await namazExcusedOn(day),
+      });
+      // Not awaited: offline it is sent later
+      void setDoc(ref, sanitizeFirestoreData({ ...next, updatedAt: serverTimestamp() }), {
+        merge: true,
+      }).catch(() => { });
+    }
+    invalidateHabitsCache();
+  });
+  const { refreshHabitAlertsSoon } = await import("@/lib/smartNotifications");
+  refreshHabitAlertsSoon();
+}
+
+async function updateUserProgressAfterToggle(completedDelta: number): Promise<void> {
+  const uid = await requireUid();
+  await addXpToUser(uid, completedDelta * 8);
 
   const streak = await getGlobalStreak();
   const milestones = [
@@ -1331,56 +1937,58 @@ async function updateUserProgressAfterToggle(completedNow: boolean): Promise<voi
     if (streak < m.days) continue;
     await unlockAchievement(m.id, { title: m.name });
   }
-
-  // Unlock dynamic achievements + notify
-  try {
-    const { syncFirestoreAchievements } = await import("@/lib/firestoreAchievements");
-    await syncFirestoreAchievements();
-  } catch {
-    // ignore
-  }
 }
 
 export async function getHabitHistory(
   habitId: number,
   days: number = 30,
-): Promise<{ date: string; completed: number; completedTier?: HabitDifficultyTier }[]> {
+): Promise<
+  { date: string; completed: number; completedTier?: HabitDifficultyTier; excused?: boolean }[]
+> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
+  const excused = await excusedDaysOf(uid, habitId);
   const to = todayISO();
   const from = new Date();
   from.setDate(from.getDate() - days + 1);
-  const fromISO = from.toISOString().slice(0, 10);
+  const fromISO = toLocalISO(from);
 
   // Read single daily documents in range
   const snaps = await Promise.all(
     Array.from({ length: days }, (_, i) => {
       const d = new Date(fromISO + "T00:00:00");
       d.setDate(d.getDate() + i);
-      const iso = d.toISOString().slice(0, 10);
+      const iso = toLocalISO(d);
       return getDoc(doc(db, "users", uid, "entries", iso));
     }),
   );
-  const out: { date: string; completed: number; completedTier?: HabitDifficultyTier }[] = [];
-  for (let i = 0; i < snaps.length; i++) {
-    const d = new Date(fromISO + "T00:00:00");
-    d.setDate(d.getDate() + i);
-    const iso = d.toISOString().slice(0, 10);
-    const dayData = snaps[i].exists() ? (snaps[i].data() as any) : null;
-    let completed = 0;
-    let completedTier: HabitDifficultyTier | undefined;
-    if (Array.isArray(dayData?.habits)) {
-      const found = dayData.habits.find((h: any) => h.id === habitId);
-      completed = found?.completed ? 1 : 0;
-      completedTier = found?.completedTier;
-    } else {
+  const habitSnap = await getDoc(doc(db, "users", uid, "habits", String(habitId)));
+  const createdAt = String((habitSnap.data() as any)?.createdAt ?? "").slice(0, 10);
+
+  const rows = await Promise.all(
+    snaps.map(async (snap, i) => {
+      const d = new Date(fromISO + "T00:00:00");
+      d.setDate(d.getDate() + i);
+      const iso = toLocalISO(d);
+      const dayData = snap.exists() ? (snap.data() as any) : null;
+      if (Array.isArray(dayData?.habits)) {
+        const found = dayData.habits.find((h: any) => h.id === habitId);
+        return {
+          date: iso,
+          completed: found?.completed ? 1 : 0,
+          completedTier: found?.completedTier as HabitDifficultyTier | undefined,
+        };
+      }
       // Legacy doc fallback
       const legSnap = await getDoc(doc(db, "users", uid, "entries", `${habitId}_${iso}`));
-      completed = (legSnap.data() as any)?.completed === true ? 1 : 0;
-    }
-    if (iso >= fromISO && iso <= to) out.push({ date: iso, completed, completedTier });
-  }
-  return out.sort((a, b) => (a.date < b.date ? 1 : -1));
+      return { date: iso, completed: (legSnap.data() as any)?.completed === true ? 1 : 0 };
+    }),
+  );
+  return rows
+    // Days before the habit existed weren't missed
+    .filter((r) => r.date <= to && (r.completed === 1 || r.date >= createdAt))
+    .map((r) => (excused(r.date) ? { ...r, excused: true } : r))
+    .sort((a, b) => (a.date < b.date ? 1 : -1));
 }
 
 // ─── Routine Experiments (A/B Routine Testing — System 1) ─────
@@ -1462,13 +2070,13 @@ export async function getRecentDailyEntries(days: number = 21): Promise<DailyPro
   const { db } = userRoot(uid);
   const from = new Date();
   from.setDate(from.getDate() - days + 1);
-  const fromISO = from.toISOString().slice(0, 10);
+  const fromISO = toLocalISO(from);
 
   const snaps = await Promise.all(
     Array.from({ length: days }, (_, i) => {
       const d = new Date(fromISO + "T00:00:00");
       d.setDate(d.getDate() + i);
-      const iso = d.toISOString().slice(0, 10);
+      const iso = toLocalISO(d);
       return getDoc(doc(db, "users", uid, "entries", iso));
     }),
   );
@@ -1480,6 +2088,23 @@ export async function getRecentDailyEntries(days: number = 21): Promise<DailyPro
     }
   });
   return entries;
+}
+
+/** Every day with ticks since `fromIso`, newest first. */
+export async function getDailyEntriesSince(fromIso: string): Promise<DailyProgressEntry[]> {
+  const uid = await requireUid();
+  const { db } = userRoot(uid);
+  const snap = await getDocs(
+    query(
+      collection(db, "users", uid, "entries"),
+      where("date", ">=", fromIso),
+      where("date", "<=", todayISO()),
+    ),
+  );
+  return snap.docs
+    .map((d) => d.data() as DailyProgressEntry)
+    .filter((e) => Array.isArray(e.habits))
+    .sort((x, y) => y.date.localeCompare(x.date));
 }
 
 async function getCompletedDatesForHabit(uid: string, habitId: number): Promise<string[]> {
@@ -1501,23 +2126,45 @@ async function getCompletedDatesForHabit(uid: string, habitId: number): Promise<
   return Array.from(dates);
 }
 
+/** The days a habit was excused: only a Namaz habit ever is. */
+async function excusedDaysOf(uid: string, habitId: number): Promise<(day: string) => boolean> {
+  const settings = await getDeenSettings();
+  if (!settings.excusedDaysEnabled && settings.excusedRanges.length === 0) return () => false;
+  const habit = await getDoc(doc(userRoot(uid).db, "users", uid, "habits", String(habitId)));
+  if (!isNamaz((habit.data() as any) ?? {})) return () => false;
+  return (day) => isExcusedDay(settings, day);
+}
+
 export async function getHabitCompletionRate(habitId: number): Promise<number> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
-  const snap = await getDocs(collection(db, "users", uid, "entries"));
+  const [snap, habitSnap] = await Promise.all([
+    getDocs(collection(db, "users", uid, "entries")),
+    getDoc(doc(db, "users", uid, "habits", String(habitId))),
+  ]);
+  const excused = await excusedDaysOf(uid, habitId);
   let totalDays = 0;
   let completedDays = 0;
+  const datesWithTicks = new Set<string>();
   for (const d of snap.docs) {
     const data = d.data() as any;
+    datesWithTicks.add(String(data.date || d.id));
     if (Array.isArray(data.habits)) {
+      // Days before the habit existed, or spent in another place, don't list it
+      const entry = data.habits.find((h: any) => h.id === habitId);
+      if (!entry || entry.excused || excused(String(data.date || d.id))) continue;
       totalDays++;
-      if (data.habits.some((h: any) => h.id === habitId && h.completed)) {
-        completedDays++;
-      }
+      if (entry.completed) completedDays++;
     } else if (data.habitId === habitId) {
       totalDays++;
       if (data.completed) completedDays++;
     }
+  }
+  // A day when nothing at all was ticked has no document, but the habit was missed
+  const createdAt = String((habitSnap.data() as any)?.createdAt ?? "").slice(0, 10);
+  const today = todayISO();
+  for (let day = createdAt; day && day < today; day = addCalendarDays(day, 1)) {
+    if (!datesWithTicks.has(day) && !excused(day)) totalDays++;
   }
   if (totalDays === 0) return 0;
   return Math.round((completedDays / totalDays) * 100);
@@ -1526,15 +2173,19 @@ export async function getHabitCompletionRate(habitId: number): Promise<number> {
 export async function getStreak(habitId: number): Promise<number> {
   const uid = await requireUid();
   const rows = await getCompletedDatesForHabit(uid, habitId);
-  const dateSet = new Set(rows);
+  const resetDate = await getStreakResetDate(uid);
+  const dateSet = new Set(rows.filter((d) => d > resetDate));
+  const excused = await excusedDaysOf(uid, habitId);
 
   let streak = 0;
   const cursor = new Date();
   cursor.setHours(0, 0, 0, 0);
+  // Today isn't over yet, so an unticked today doesn't break the streak
+  if (!dateSet.has(toLocalISO(cursor))) cursor.setDate(cursor.getDate() - 1);
   while (true) {
-    const iso = cursor.toISOString().slice(0, 10);
-    if (!dateSet.has(iso)) break;
-    streak++;
+    const iso = toLocalISO(cursor);
+    if (dateSet.has(iso)) streak++;
+    else if (!excused(iso)) break;
     cursor.setDate(cursor.getDate() - 1);
   }
   return streak;
@@ -1542,22 +2193,8 @@ export async function getStreak(habitId: number): Promise<number> {
 
 export async function getLongestStreak(habitId: number): Promise<number> {
   const uid = await requireUid();
-  const rows = (await getCompletedDatesForHabit(uid, habitId)).sort();
-  if (rows.length === 0) return 0;
-  let longest = 1;
-  let current = 1;
-  for (let i = 1; i < rows.length; i++) {
-    const prev = new Date(rows[i - 1] + "T00:00:00");
-    const cur = new Date(rows[i] + "T00:00:00");
-    const diff = Math.round((cur.getTime() - prev.getTime()) / 86_400_000);
-    if (diff === 1) {
-      current++;
-      longest = Math.max(longest, current);
-    } else if (diff > 1) {
-      current = 1;
-    }
-  }
-  return longest;
+  const rows = await getCompletedDatesForHabit(uid, habitId);
+  return longestRun(rows, await excusedDaysOf(uid, habitId));
 }
 
 /**
@@ -1584,7 +2221,9 @@ export async function getOverallStreak(uid?: string): Promise<number> {
 
   const today = todayISO();
 
+  const resetDate = await getStreakResetDate(resolvedUid);
   const isDaySuccess = (dayKey: string): boolean => {
+    if (dayKey <= resetDate) return false;
     let data: any = entriesMap.get(dayKey);
     if (dayKey === today && habitCache.todayEntry && habitCache.todayEntry.date === today) {
       data = habitCache.todayEntry;
@@ -1605,23 +2244,12 @@ export async function getOverallStreak(uid?: string): Promise<number> {
     return false;
   };
 
-  const todaySuccess = isDaySuccess(today);
-  let streak = 0;
-
-  if (todaySuccess) {
-    streak = 1;
-    let checkDate = addCalendarDays(today, -1);
-    while (isDaySuccess(checkDate)) {
-      streak += 1;
-      checkDate = addCalendarDays(checkDate, -1);
-    }
-  } else {
-    // Today is in-progress: count backwards from yesterday to preserve active streak
-    let checkDate = addCalendarDays(today, -1);
-    while (isDaySuccess(checkDate)) {
-      streak += 1;
-      checkDate = addCalendarDays(checkDate, -1);
-    }
+  // Today is still in progress, so without success it is only skipped
+  const neutral = await getNeutralDays(resolvedUid);
+  let streak = isDaySuccess(today) ? 1 : 0;
+  for (let day = addCalendarDays(today, -1); ; day = addCalendarDays(day, -1)) {
+    if (isDaySuccess(day)) streak += 1;
+    else if (day <= resetDate || !neutral(day, entriesMap.get(day))) break;
   }
 
   if (!uid) {
@@ -1656,7 +2284,9 @@ export async function getModeStreak(mode: Mode): Promise<number> {
 
   const today = todayISO();
 
+  const resetDate = await getStreakResetDate(uid);
   const isDayOverallSuccess = (dayKey: string): boolean => {
+    if (dayKey <= resetDate) return false;
     let data: any = entriesMap.get(dayKey);
     if (dayKey === today && habitCache.todayEntry && habitCache.todayEntry.date === today) {
       data = habitCache.todayEntry;
@@ -1678,23 +2308,11 @@ export async function getModeStreak(mode: Mode): Promise<number> {
   };
 
   // Find all consecutive dates belonging to the current active unbroken streak
-  const streakDates: string[] = [];
-  const todaySuccess = isDayOverallSuccess(today);
-
-  if (todaySuccess) {
-    streakDates.push(today);
-    let checkDate = addCalendarDays(today, -1);
-    while (isDayOverallSuccess(checkDate)) {
-      streakDates.push(checkDate);
-      checkDate = addCalendarDays(checkDate, -1);
-    }
-  } else {
-    // Today in progress: check if active streak carried over from yesterday
-    let checkDate = addCalendarDays(today, -1);
-    while (isDayOverallSuccess(checkDate)) {
-      streakDates.push(checkDate);
-      checkDate = addCalendarDays(checkDate, -1);
-    }
+  const neutral = await getNeutralDays(uid);
+  const streakDates: string[] = isDayOverallSuccess(today) ? [today] : [];
+  for (let day = addCalendarDays(today, -1); ; day = addCalendarDays(day, -1)) {
+    if (isDayOverallSuccess(day)) streakDates.push(day);
+    else if (day <= resetDate || !neutral(day, entriesMap.get(day))) break;
   }
 
   if (streakDates.length === 0) {
@@ -1791,6 +2409,7 @@ export async function getGlobalLongestStreak(): Promise<number> {
   const { db } = userRoot(uid);
   const snap = await getDocs(collection(db, "users", uid, "entries"));
   const qualifyingDates: string[] = [];
+  const byDate = new Map(snap.docs.map((d) => [d.id, d.data() as any]));
   for (const d of snap.docs) {
     const data = d.data() as any;
     const date = data.date || d.id;
@@ -1802,23 +2421,8 @@ export async function getGlobalLongestStreak(): Promise<number> {
       qualifyingDates.push(date);
     }
   }
-  qualifyingDates.sort();
-  if (qualifyingDates.length === 0) return 0;
-
-  let longest = 1;
-  let current = 1;
-  for (let i = 1; i < qualifyingDates.length; i++) {
-    const prev = new Date(qualifyingDates[i - 1] + "T00:00:00");
-    const cur = new Date(qualifyingDates[i] + "T00:00:00");
-    const diff = Math.round((cur.getTime() - prev.getTime()) / 86_400_000);
-    if (diff === 1) {
-      current++;
-      longest = Math.max(longest, current);
-    } else if (diff > 1) {
-      current = 1;
-    }
-  }
-  return longest;
+  const neutral = await getNeutralDays(uid);
+  return longestRun(qualifyingDates, (day) => neutral(day, byDate.get(day)));
 }
 
 export async function getHeatmapData(days: number = 49, onlyDetox?: boolean): Promise<{ date: string; rate: number }[]> {
@@ -1827,7 +2431,7 @@ export async function getHeatmapData(days: number = 49, onlyDetox?: boolean): Pr
   const to = todayISO();
   const from = new Date();
   from.setDate(from.getDate() - days + 1);
-  const fromISO = from.toISOString().slice(0, 10);
+  const fromISO = toLocalISO(from);
 
   const snap = await getDocs(collection(db, "users", uid, "entries"));
   const rateByDate = new Map<string, number>();
@@ -1846,22 +2450,33 @@ export async function getHeatmapData(days: number = 49, onlyDetox?: boolean): Pr
   }
 
   const result: { date: string; rate: number }[] = [];
-  let cursor = new Date(fromISO + "T00:00:00");
+  const cursor = new Date(fromISO + "T00:00:00");
   const end = new Date(to + "T00:00:00");
   while (cursor <= end) {
-    const iso = cursor.toISOString().slice(0, 10);
+    const iso = toLocalISO(cursor);
     result.push({ date: iso, rate: rateByDate.get(iso) ?? 0 });
-    cursor = new Date(cursor.getTime() + 86_400_000);
+    cursor.setDate(cursor.getDate() + 1);
   }
   return result;
 }
 
 
 export async function getWeeklyStats(weeks: number = 4): Promise<PeriodStats[]> {
-  const heat = await getHeatmapData(weeks * 7);
+  const uid = await requireUid();
+  const { db } = userRoot(uid);
+  const [heat, habitsSnap, entriesSnap] = await Promise.all([
+    getHeatmapData(weeks * 7),
+    getDocs(collection(db, "users", uid, "habits")),
+    getDocs(collection(db, "users", uid, "entries")),
+  ]);
+  const entryDates = entriesSnap.docs.map((d) => String((d.data() as any).date || d.id));
+  const start = firstHabitDay(habitsSnap.docs.map((d) => d.data() as any), entryDates);
+  const today = todayISO();
+  // Days before joining weren't missed, and today isn't over until something is ticked
+  const counts = (date: string) => date >= start && (date < today || entryDates.includes(today));
   const out: PeriodStats[] = [];
   for (let w = 0; w < weeks; w++) {
-    const slice = heat.slice(-(w + 1) * 7, -w * 7 || undefined);
+    const slice = heat.slice(-(w + 1) * 7, -w * 7 || undefined).filter((x) => counts(x.date));
     const done = slice.reduce((s, x) => s + x.rate, 0);
     const avg = slice.length ? done / slice.length : 0;
     const label = w === 0 ? "This Week" : w === 1 ? "Last Week" : `${w}w ago`;
@@ -1989,12 +2604,14 @@ async function loadRelapseMetricsSlice(uid: string): Promise<{
 
 export async function getInsightSignals(): Promise<InsightSignals> {
   const uid = await requireUid();
-  const [modeComp, streak, longest, heatmap, todayHabits, relSlice] = await Promise.all([
+  const [place, detox] = await Promise.all([getMode(), getDetoxEnabled()]);
+  const [modeComp, streak, longest, heatmap, todayHabits, entry, relSlice] = await Promise.all([
     getModeComparisonStats(),
     getGlobalStreak(),
     getGlobalLongestStreak(),
     getHeatmapData(14),
-    getTodayHabits(),
+    getTodayHabits(place, detox),
+    getDailyEntry(),
     loadRelapseMetricsSlice(uid),
   ]);
 
@@ -2004,8 +2621,15 @@ export async function getInsightSignals(): Promise<InsightSignals> {
   const prior7 = heatmap.slice(-14, -7);
   const avg7 = (a: { rate: number }[]) => (a.length ? a.reduce((s, x) => s + x.rate, 0) / a.length : 0);
 
-  const todayDone = todayHabits.filter((h) => h.completed).length;
-  const todayTotal = todayHabits.length;
+  // Only this place's habits, or the place where today already went better
+  const counted = todayHabits.filter((h) => !h.excused);
+  let todayDone = counted.filter((h) => h.completed).length;
+  let todayTotal = counted.length;
+  const entryTotal = Number(entry?.totalHabits ?? 0);
+  if (entry && entryTotal > 0 && entry.checkedHabits / entryTotal > todayDone / Math.max(1, todayTotal)) {
+    todayDone = entry.checkedHabits;
+    todayTotal = entryTotal;
+  }
 
   return {
     ...relSlice,
@@ -2022,9 +2646,30 @@ export async function getInsightSignals(): Promise<InsightSignals> {
   };
 }
 
-// ─── Daily AI Coach Chat (`users/{uid}/coach_daily_chats/{date}`) ─────────────
+// ─── Daily AI Coach Chat (Phone-only privacy: never uploaded to Firestore) ─────
 
 const LOCAL_COACH_CHAT_PREFIX = "@detox_coach_chat_v1_";
+const LOCAL_COACH_CHAT_INDEX_KEY = "@detox_coach_chat_dates_v1";
+
+async function readLocalCoachChatDates(): Promise<string[]> {
+  try {
+    const raw = await Storage.getItem(LOCAL_COACH_CHAT_INDEX_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((d) => typeof d === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeLocalCoachChatDates(dates: string[]): Promise<void> {
+  try {
+    const unique = Array.from(new Set(dates)).sort();
+    await Storage.setItem(LOCAL_COACH_CHAT_INDEX_KEY, JSON.stringify(unique));
+  } catch {
+    // ignore local write failures
+  }
+}
 
 async function readLocalCoachChat(date: string): Promise<DailyCoachChatDoc | null> {
   try {
@@ -2042,44 +2687,24 @@ async function writeLocalCoachChat(docData: DailyCoachChatDoc): Promise<void> {
       `${LOCAL_COACH_CHAT_PREFIX}${docData.date}`,
       JSON.stringify(docData),
     );
+    const existingDates = await readLocalCoachChatDates();
+    if (!existingDates.includes(docData.date)) {
+      await writeLocalCoachChatDates([...existingDates, docData.date]);
+    }
   } catch {
     // ignore local write failures
   }
 }
 
 export async function getDailyCoachChat(date: string = todayISO()): Promise<DailyCoachChatDoc | null> {
-  const localDoc = await readLocalCoachChat(date);
-  try {
-    const uid = await requireUid();
-    const { db } = userRoot(uid);
-    const snap = await Promise.race([
-      getDoc(doc(db, "users", uid, "coach_daily_chats", date)),
-      new Promise<null>((r) => setTimeout(() => r(null), 1800)),
-    ]);
-    if (!snap) return localDoc;
-    if (!snap.exists()) return localDoc;
-    const d = snap.data() as Record<string, unknown>;
-    const remoteDoc: DailyCoachChatDoc = {
-      date: String(d.date ?? date),
-      createdAt: Number(d.createdAt ?? Date.now()),
-      exchanges: Array.isArray(d.exchanges) ? (d.exchanges as CoachExchange[]) : [],
-    };
-    // Keep whichever has more exchanges (preserves offline unsynced replies)
-    if (localDoc && localDoc.exchanges.length > remoteDoc.exchanges.length) {
-      return localDoc;
-    }
-    void writeLocalCoachChat(remoteDoc);
-    return remoteDoc;
-  } catch {
-    return localDoc;
-  }
+  return readLocalCoachChat(date);
 }
 
 export async function saveCoachExchange(
   exchange: CoachExchange,
   date: string = todayISO(),
 ): Promise<void> {
-  // 1. Save immediately to local kv-store (instant & offline-safe)
+  // Stored strictly on-device (server only holds compact 120-word memory in server/coach)
   const localExisting = await readLocalCoachChat(date);
   const baseList = localExisting?.exchanges ?? [];
   const idx = baseList.findIndex((e) => e.id === exchange.id);
@@ -2094,48 +2719,15 @@ export async function saveCoachExchange(
     exchanges: updatedExchanges,
   };
   await writeLocalCoachChat(nextLocalDoc);
-
-  // 2. Non-blocking background sync to Firestore
-  void (async () => {
-    try {
-      const uid = await requireUid();
-      const { db } = userRoot(uid);
-      const docRef = doc(db, "users", uid, "coach_daily_chats", date);
-      await setDoc(
-        docRef,
-        {
-          date,
-          createdAt: nextLocalDoc.createdAt,
-          updatedAt: serverTimestamp(),
-          exchanges: updatedExchanges,
-        },
-        { merge: true },
-      );
-    } catch {
-      // offline — local copy is already persisted
-    }
-  })();
 }
 
 export async function getAllCoachDailyChats(): Promise<DailyCoachChatDoc[]> {
   try {
-    const uid = await requireUid();
-    const { db } = userRoot(uid);
-    const snap = await Promise.race([
-      getDocs(query(collection(db, "users", uid, "coach_daily_chats"), limit(400))),
-      new Promise<null>((r) => setTimeout(() => r(null), 2000)),
-    ]);
-    if (!snap) return [];
-    const list: DailyCoachChatDoc[] = [];
-    for (const d of snap.docs) {
-      const data = d.data() as Record<string, unknown>;
-      list.push({
-        date: String(data.date ?? d.id),
-        createdAt: Number(data.createdAt ?? 0),
-        exchanges: Array.isArray(data.exchanges) ? (data.exchanges as CoachExchange[]) : [],
-      });
-    }
-    return list.sort((a, b) => a.date.localeCompare(b.date));
+    const dates = await readLocalCoachChatDates();
+    const docs = await Promise.all(dates.map((d) => readLocalCoachChat(d)));
+    return docs
+      .filter((d): d is DailyCoachChatDoc => Boolean(d))
+      .sort((a, b) => a.date.localeCompare(b.date));
   } catch {
     return [];
   }
@@ -2153,13 +2745,12 @@ export async function getCoachChatsOlderThan(daysOld: number = 30): Promise<Dail
 
 export async function deleteCoachChatDays(dates: string[]): Promise<void> {
   if (!dates || dates.length === 0) return;
-  const uid = await requireUid();
-  const { db } = userRoot(uid);
-  const batch = writeBatch(db);
   for (const d of dates) {
-    batch.delete(doc(db, "users", uid, "coach_daily_chats", d));
+    await Storage.removeItem(`${LOCAL_COACH_CHAT_PREFIX}${d}`).catch(() => {});
   }
-  await batch.commit();
+  const existing = await readLocalCoachChatDates();
+  const removeSet = new Set(dates);
+  await writeLocalCoachChatDates(existing.filter((d) => !removeSet.has(d)));
 }
 
 
@@ -2316,14 +2907,36 @@ export async function getAchievementDefinitions(): Promise<AchievementDefinition
   }));
 }
 
+/** `total`: days with ticks, `done`: days at least half finished, `rate`: average of all days so far. */
 export async function getEntriesCompletionSummary(): Promise<{ total: number; done: number; rate: number }> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
   const snap = await getDocs(query(collection(db, "users", uid, "entries"), limit(10000)));
-  const total = snap.size;
-  const done = snap.docs.filter((d) => (d.data() as any)?.completed === true).length;
-  const rate = total > 0 ? Math.round((done / total) * 100) : 0;
-  return { total, done, rate };
+  const rates = new Map<string, number>();
+  for (const d of snap.docs) {
+    const data = d.data() as any;
+    if (!(Number(data.totalHabits) > 0)) continue;
+    rates.set(data.date || d.id, Number(data.completionPercentage ?? 0));
+  }
+  if (rates.size === 0) return { total: 0, done: 0, rate: 0 };
+  const start = Array.from(rates.keys()).sort()[0];
+  const today = todayISO();
+  // A day without ticks has no document, but it was still missed
+  const days = Math.max(rates.size, dateDiffInDays(start, today) + (rates.has(today) ? 1 : 0));
+  const values = Array.from(rates.values());
+  return {
+    total: rates.size,
+    done: values.filter((pct) => pct >= 50).length,
+    rate: Math.round(values.reduce((sum, pct) => sum + pct, 0) / days),
+  };
+}
+
+/** The first day the user had habits. Days before it weren't missed. */
+export function firstHabitDay(habits: { createdAt?: unknown }[], entryDates: string[]): string {
+  const days = habits
+    .map((h) => String(h.createdAt ?? "").slice(0, 10))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  return [...days, ...entryDates].sort()[0] ?? todayISO();
 }
 
 export async function getTotalHabitsCount(): Promise<number> {
@@ -2380,6 +2993,7 @@ export async function recordUrgeToolActionCompletion(_sessionId: number, _action
 const ESSENTIAL = new Set([
   "No Explicit Content",
   "No phone usage",
+  "No phone after 10 PM",
   "Namaz",
   "Quran",
   "Quran Reading",
@@ -2405,6 +3019,10 @@ function dateDiffInDays(d1: string, d2: string): number {
 }
 
 async function addXpToUser(uid: string, xpAmount: number): Promise<void> {
+  await inXpOrder(() => writeXp(uid, xpAmount));
+}
+
+async function writeXp(uid: string, xpAmount: number): Promise<void> {
   const { db } = userRoot(uid);
   const stateRef = doc(db, "users", uid, "meta", "state");
   try {
@@ -2449,24 +3067,38 @@ export async function getChallengesState(uid?: string): Promise<ChallengesStateD
   return defaultState;
 }
 
-export async function syncAutoChallengeProgress(
-  uid?: string,
-  entry?: DailyProgressEntry | null,
-): Promise<{ completedChallenge?: CompletedChallengeItem; nextChallengeId?: number } | null> {
-  const resolvedUid = uid ?? (await requireUid());
+type ChallengeCompletion = { completedChallenge?: CompletedChallengeItem; nextChallengeId?: number };
+
+/** A finished challenge nobody has congratulated the user for yet. */
+let uncelebrated: { uid: string; completion: ChallengeCompletion } | null = null;
+
+/** Updates the challenge, then returns a newly finished one, once, so it can be celebrated. */
+export async function syncAutoChallengeProgress(): Promise<ChallengeCompletion | null> {
+  const uid = await requireUid();
+  await updateChallengeProgress(uid);
+  const completion = uncelebrated?.uid === uid ? uncelebrated.completion : null;
+  uncelebrated = null;
+  return completion;
+}
+
+async function updateChallengeProgress(uid: string): Promise<void> {
+  await inChallengeOrder(async () => {
+    const completion = await runChallengeSync(uid);
+    if (completion) uncelebrated = { uid, completion };
+  });
+}
+
+async function runChallengeSync(resolvedUid: string): Promise<ChallengeCompletion | null> {
   const { db } = userRoot(resolvedUid);
   const today = todayISO();
 
-  // If entry not passed, retrieve today's entry
-  let targetEntry = entry;
-  if (!targetEntry) {
-    if (habitCache.todayEntry && habitCache.todayEntry.date === today) {
-      targetEntry = habitCache.todayEntry;
-    } else {
-      const entrySnap = await getDoc(doc(db, "users", resolvedUid, "entries", today));
-      if (entrySnap.exists()) {
-        targetEntry = entrySnap.data() as DailyProgressEntry;
-      }
+  let targetEntry: DailyProgressEntry | null = null;
+  if (habitCache.todayEntry && habitCache.todayEntry.date === today) {
+    targetEntry = habitCache.todayEntry;
+  } else {
+    const entrySnap = await getDoc(doc(db, "users", resolvedUid, "entries", today));
+    if (entrySnap.exists()) {
+      targetEntry = entrySnap.data() as DailyProgressEntry;
     }
   }
 
@@ -2476,20 +3108,9 @@ export async function syncAutoChallengeProgress(
   // Real unbroken overall streak based on historical entries
   const realStreak = await getOverallStreak(resolvedUid);
 
-  // 1. Check if user missed a day before today:
-  // If lastCompletedDate exists and diff > 1 (missed day) and realStreak is 0, reset currentProgress to 0!
-  if (state.lastCompletedDate && state.lastCompletedDate !== today) {
-    const diff = dateDiffInDays(state.lastCompletedDate, today);
-    if (diff > 1 && realStreak === 0 && state.currentProgress > 0) {
-      state.currentProgress = 0;
-      stateChanged = true;
-    }
-  }
-
-  // 2. Self-healing / alignment:
-  // If the user's real unbroken streak is higher than currentProgress (e.g. from the previous bug that wiped progress to 0),
-  // immediately restore currentProgress to the true streak!
-  if (realStreak > state.currentProgress) {
+  // Challenges are streak milestones, so the progress is always the real streak: it restarts
+  // after a missed day and follows a tick that is taken back.
+  if (state.currentProgress !== realStreak) {
     state.currentProgress = realStreak;
     stateChanged = true;
   }
@@ -2498,15 +3119,11 @@ export async function syncAutoChallengeProgress(
   const isSuccessDay = (targetEntry?.completionPercentage ?? 0) >= 50;
   if (isSuccessDay && state.lastCompletedDate !== today) {
     state.lastCompletedDate = today;
-    if (state.currentProgress < realStreak) {
-      state.currentProgress = realStreak;
-    } else if (state.currentProgress === 0 && realStreak > 0) {
-      state.currentProgress = realStreak;
-    }
     stateChanged = true;
   }
 
   let completedItem: CompletedChallengeItem | undefined;
+  let completedCount = 0;
 
   // 3. Milestone progression:
   // Evaluate active challenge. Because challenges are streak milestones (1d, 3d, 5d, 7d...),
@@ -2533,28 +3150,10 @@ export async function syncAutoChallengeProgress(
       };
       state.completedChallenges.push(completedItem);
 
-      await unlockAchievement(activeDef.defId, {
-        title: activeDef.name,
-        description: activeDef.description,
-      });
-
+      // The badge of the same name has its own condition (see achievementProgress)
       await addXpToUser(resolvedUid, activeDef.xp);
+      completedCount++;
       stateChanged = true;
-
-      // Best-effort push notification
-      if (Platform.OS !== "web") {
-        try {
-          const Notifications = await import("expo-notifications");
-          await Notifications.scheduleNotificationAsync({
-            content: {
-              title: "🏆 Challenge Completed!",
-              body: `You completed "${completedItem.name}". Next challenge unlocked!`,
-              sound: true,
-            },
-            trigger: null,
-          });
-        } catch { }
-      }
     }
 
     if (state.activeChallengeId < MASTER_CHALLENGES.length) {
@@ -2582,6 +3181,28 @@ export async function syncAutoChallengeProgress(
     );
   }
 
+  // One notification, even when a streak finishes several challenges at once
+  if (completedItem && Platform.OS !== "web") {
+    try {
+      const { shouldNotifyBadges } = await import("@/lib/notificationRules");
+      if (await shouldNotifyBadges()) {
+        const Notifications = await import("expo-notifications");
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: "🏆 Challenge Completed!",
+            body:
+              completedCount > 1
+                ? `You completed ${completedCount} challenges. Next challenge unlocked!`
+                : `You completed "${completedItem.name}". Next challenge unlocked!`,
+            sound: true,
+            data: { route: "/(drawer)/(tabs)/challenges" },
+          },
+          trigger: null,
+        });
+      }
+    } catch { }
+  }
+
   return completedItem
     ? { completedChallenge: completedItem, nextChallengeId: state.activeChallengeId }
     : null;
@@ -2589,10 +3210,10 @@ export async function syncAutoChallengeProgress(
 
 export async function getChallenges(): Promise<Challenge[]> {
   const uid = await requireUid();
-  await syncAutoChallengeProgress(uid).catch((err: any) => {
+  await updateChallengeProgress(uid).catch((err: any) => {
     const msg = String(err?.message ?? "");
     if (!msg.includes("client is offline") && err?.code !== "unavailable") {
-      console.warn("syncAutoChallengeProgress in getChallenges error:", err);
+      console.warn("Challenge update in getChallenges error:", err);
     }
   });
   const state = await getChallengesState(uid);
@@ -2742,7 +3363,8 @@ export async function getChallengeCompletionHistory(limitN = 50): Promise<Challe
     .map((c) => ({
       id: c.id,
       sourceChallengeId: c.id,
-      name: c.name,
+      // Saved under an older name; the list shows today's
+      name: MASTER_CHALLENGES.find((m) => m.id === c.id)?.name ?? c.name,
       duration: c.duration,
       completedAt: c.completedAt,
     }));
@@ -2750,109 +3372,26 @@ export async function getChallengeCompletionHistory(limitN = 50): Promise<Challe
 
 // ─── Metrics (daily vitals / screen time) — Firestore `metrics_daily` ─────
 
+/**
+ * Writes only the values given; the day's other values stay as they are. Nothing is read first,
+ * so it also works offline and two saves at once can't put back each other's old numbers.
+ */
 export async function saveMetrics(
   data: Partial<Omit<Metrics, "date">> & { date?: string },
 ): Promise<void> {
   const uid = await requireUid();
   const { db } = userRoot(uid);
-  const day = data.date ?? todayISO();
-  const ref = doc(db, "users", uid, "metrics_daily", day);
-  const snap = await getDoc(ref);
-  const existing = snap.data() as Record<string, unknown> | undefined;
-  const screenTime = data.screenTime ?? Number(existing?.screenTime ?? 0);
-  const riskScore = data.riskScore ?? Number(existing?.riskScore ?? 0);
-  const relapse =
-    data.relapse !== undefined ? (data.relapse ? 1 : 0) : Number(existing?.relapse ? 1 : 0);
-  const sleepMinutes = data.sleepMinutes ?? Number(existing?.sleepMinutes ?? 0);
-  const steps = data.steps ?? Number(existing?.steps ?? 0);
-  const waterGlasses =
-    data.waterGlasses !== undefined
-      ? Number(data.waterGlasses)
-      : existing?.waterGlasses !== undefined
-        ? Number(existing.waterGlasses)
-        : undefined;
-  const heightCm =
-    data.heightCm !== undefined
-      ? Number(data.heightCm)
-      : existing?.heightCm !== undefined
-        ? Number(existing.heightCm)
-        : undefined;
-  const weightKg =
-    data.weightKg !== undefined
-      ? Number(data.weightKg)
-      : existing?.weightKg !== undefined
-        ? Number(existing.weightKg)
-        : undefined;
-  const bedTime =
-    data.bedTime !== undefined
-      ? data.bedTime
-      : (existing?.bedTime as string | undefined);
-  const wakeTime =
-    data.wakeTime !== undefined
-      ? data.wakeTime
-      : (existing?.wakeTime as string | undefined);
-  const energyRating =
-    data.energyRating !== undefined
-      ? data.energyRating
-      : (existing?.energyRating as EnergyLevel | undefined);
-  const moodRating =
-    data.moodRating !== undefined
-      ? data.moodRating
-      : (existing?.moodRating as MoodState | undefined);
-  const outdoorMinutes =
-    data.outdoorMinutes !== undefined
-      ? Number(data.outdoorMinutes)
-      : existing?.outdoorMinutes !== undefined
-        ? Number(existing.outdoorMinutes)
-        : undefined;
-  const stretchingMinutes =
-    data.stretchingMinutes !== undefined
-      ? Number(data.stretchingMinutes)
-      : existing?.stretchingMinutes !== undefined
-        ? Number(existing.stretchingMinutes)
-        : undefined;
-  const workoutMinutes =
-    data.workoutMinutes !== undefined
-      ? Number(data.workoutMinutes)
-      : existing?.workoutMinutes !== undefined
-        ? Number(existing.workoutMinutes)
-        : undefined;
-  const walkMinutes =
-    data.walkMinutes !== undefined
-      ? Number(data.walkMinutes)
-      : existing?.walkMinutes !== undefined
-        ? Number(existing.walkMinutes)
-        : undefined;
-  const deepWorkMinutes =
-    data.deepWorkMinutes !== undefined
-      ? Number(data.deepWorkMinutes)
-      : existing?.deepWorkMinutes !== undefined
-        ? Number(existing.deepWorkMinutes)
-        : undefined;
-
-  const payload: any = {
-    date: day,
-    screenTime,
-    riskScore,
-    relapse,
-    sleepMinutes,
-    steps,
-    updatedAt: serverTimestamp(),
-  };
-  if (waterGlasses !== undefined) payload.waterGlasses = waterGlasses;
-  if (heightCm !== undefined) payload.heightCm = heightCm;
-  if (weightKg !== undefined) payload.weightKg = weightKg;
-  if (bedTime !== undefined) payload.bedTime = bedTime;
-  if (wakeTime !== undefined) payload.wakeTime = wakeTime;
-  if (energyRating !== undefined) payload.energyRating = energyRating;
-  if (moodRating !== undefined) payload.moodRating = moodRating;
-  if (outdoorMinutes !== undefined) payload.outdoorMinutes = outdoorMinutes;
-  if (stretchingMinutes !== undefined) payload.stretchingMinutes = stretchingMinutes;
-  if (workoutMinutes !== undefined) payload.workoutMinutes = workoutMinutes;
-  if (walkMinutes !== undefined) payload.walkMinutes = walkMinutes;
-  if (deepWorkMinutes !== undefined) payload.deepWorkMinutes = deepWorkMinutes;
-
-  await setDoc(ref, sanitizeFirestoreData(payload), { merge: true });
+  const { date: day = todayISO(), relapse, ...values } = data;
+  await setDoc(
+    doc(db, "users", uid, "metrics_daily", day),
+    sanitizeFirestoreData({
+      ...values,
+      ...(relapse !== undefined ? { relapse: relapse ? 1 : 0 } : {}),
+      date: day,
+      updatedAt: serverTimestamp(),
+    }),
+    { merge: true },
+  );
 }
 
 export async function getMetrics(date?: string): Promise<Metrics | null> {
@@ -2927,39 +3466,23 @@ export async function logRelapseEvent(opts: { triggerTag: string; note?: string 
   const hour = now.getHours();
   const evRef = doc(collection(db, "users", uid, "relapse_events"));
   const mRef = doc(db, "users", uid, "metrics_daily", day);
-  await runTransaction(db, async (tx) => {
-    // 1. Reads before writes
-    const mSnap = await tx.get(mRef);
-    const prev = mSnap.data() as Record<string, unknown> | undefined;
-
-    // 2. Writes
-    tx.set(evRef, {
-      occurredAt: serverTimestamp(),
-      date: day,
-      triggerTag: opts.triggerTag,
-      note: opts.note ?? "",
-      hourOfDay: hour,
-      createdAt: serverTimestamp(),
-    });
-    tx.set(
-      doc(db, "users", uid, "relapse_days", day),
-      { date: day, updatedAt: serverTimestamp() },
-      { merge: true },
-    );
-    tx.set(
-      mRef,
-      {
-        date: day,
-        screenTime: Number(prev?.screenTime ?? 0),
-        riskScore: Number(prev?.riskScore ?? 0),
-        relapse: 1,
-        sleepMinutes: Number(prev?.sleepMinutes ?? 0),
-        steps: Number(prev?.steps ?? 0),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+  // A batch, because a transaction needs the internet and a slip can be logged without it
+  const batch = writeBatch(db);
+  batch.set(evRef, {
+    occurredAt: serverTimestamp(),
+    date: day,
+    triggerTag: opts.triggerTag,
+    note: opts.note ?? "",
+    hourOfDay: hour,
+    createdAt: serverTimestamp(),
   });
+  batch.set(
+    doc(db, "users", uid, "relapse_days", day),
+    { date: day, updatedAt: serverTimestamp() },
+    { merge: true },
+  );
+  batch.set(mRef, { date: day, relapse: 1, updatedAt: serverTimestamp() }, { merge: true });
+  await confirmSaved(batch.commit());
 }
 
 function timestampToIso(v: unknown): string {
@@ -3087,7 +3610,7 @@ export async function getLifeAreaBalance(days = 7): Promise<LifeAreaBalanceRow[]
         if (!date || date < from || date > to) continue;
         if (Array.isArray(e.habits)) {
           for (const h of e.habits) {
-            if (typeof h?.id !== "number") continue;
+            if (typeof h?.id !== "number" || h.excused) continue;
             const row = byHabit.get(h.id) ?? { total: 0, done: 0 };
             row.total += 1;
             if (h.completed) row.done += 1;
@@ -3146,8 +3669,9 @@ export async function getWeekdayWeekendCompletion(): Promise<WeekdayWeekendStats
         const w = new Date(date + "T12:00:00").getDay();
         const weekend = w === 0 || w === 6;
         if (Array.isArray(e.habits)) {
-          const total = e.habits.length;
-          const done = e.habits.filter((h: any) => h.completed).length;
+          const counted = e.habits.filter((h: any) => !h.excused);
+          const total = counted.length;
+          const done = counted.filter((h: any) => h.completed).length;
           if (weekend) {
             weekendTotal += total;
             weekendDone += done;
@@ -3193,7 +3717,7 @@ export async function getMostMissedHabit(): Promise<{ name: string; missed: numb
     const e = d.data() as any;
     if (Array.isArray(e.habits)) {
       for (const h of e.habits) {
-        if (!h.completed) {
+        if (!h.completed && !h.excused) {
           missedBy.set(h.id, (missedBy.get(h.id) ?? 0) + 1);
         }
       }
@@ -3476,6 +4000,9 @@ export async function saveDeepWorkSession(
     console.warn("Failed updating daily metrics with deep work minutes:", e);
   }
 
+  if (session.status === "completed") {
+    import("@/lib/habitAutoTick").then((m) => m.autoTickSoon()).catch(() => { });
+  }
   return docRef.id;
 }
 
@@ -3625,7 +4152,7 @@ function mondayOfISOWeek(iso: string): string {
   const dow = d.getDay();
   const offset = dow === 0 ? -6 : 1 - dow;
   d.setDate(d.getDate() + offset);
-  return d.toISOString().slice(0, 10);
+  return toLocalISO(d);
 }
 
 function spiritualDailyStreakFromDates(dates: string[]): number {
@@ -3640,7 +4167,7 @@ function spiritualDailyStreakFromDates(dates: string[]): number {
   }
   let streak = 0;
   while (true) {
-    const iso = cursor.toISOString().slice(0, 10);
+    const iso = toLocalISO(cursor);
     if (!dateSet.has(iso)) break;
     streak++;
     cursor.setDate(cursor.getDate() - 1);

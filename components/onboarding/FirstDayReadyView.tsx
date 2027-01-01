@@ -1,6 +1,6 @@
 /**
  * Final Onboarding Screen: "Your first day is ready".
- * Displays the sunrise mosque banner, 3 tailored starter habits,
+ * Displays the sunrise mosque banner, the starter habits for their place,
  * quiet reminder + urge starter tiles, and "Save my plan" mint CTA.
  */
 
@@ -75,7 +75,7 @@ export function FirstDayReadyView({
         <View style={styles.body}>
           <Text style={styles.title}>Your first day is ready</Text>
           <Text style={styles.subtitle}>
-            Three habits, made for {plan.roleLabel}.
+            {plan.habits.length} habits, made for {plan.roleLabel}.
           </Text>
 
           <View style={styles.habitsCard}>

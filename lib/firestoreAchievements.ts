@@ -9,6 +9,7 @@ import {
   getUnlockedAchievementIds,
   unlockAchievement,
 } from "@/lib/firestoreDatabase";
+import { shouldNotifyBadges } from "@/lib/notificationRules";
 import type { AchievementDefinition, AchievementUnlockType } from "@/lib/types";
 
 export type AchievementType = AchievementUnlockType;
@@ -17,12 +18,14 @@ export type AchievementDefV2 = AchievementDefinition;
 async function notify(def: AchievementDefV2) {
   if (Platform.OS === "web") return;
   try {
+    if (!(await shouldNotifyBadges())) return;
     const Notifications = await import("expo-notifications");
     await Notifications.scheduleNotificationAsync({
       content: {
         title: "Achievement unlocked",
         body: `${def.title} — ${def.description}`,
         sound: true,
+        data: { route: "/(drawer)/achievements" },
       },
       trigger: null,
     });
@@ -36,7 +39,18 @@ async function notify(def: AchievementDefV2) {
  * Pass `precomputedMap` when the caller already computed progress to avoid duplicate reads.
  * Returns IDs just unlocked.
  */
+let lastSync: Promise<unknown> = Promise.resolve();
+
+/** One at a time, so two syncs can't both unlock and announce the same achievement. */
 export async function syncFirestoreAchievements(
+  precomputedMap?: AchievementProgressMap,
+): Promise<string[]> {
+  const run = lastSync.then(() => unlockEarnedAchievements(precomputedMap));
+  lastSync = run.catch(() => {});
+  return run;
+}
+
+async function unlockEarnedAchievements(
   precomputedMap?: AchievementProgressMap,
 ): Promise<string[]> {
   const defs = await getAchievementDefinitions();

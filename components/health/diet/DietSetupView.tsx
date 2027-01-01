@@ -130,6 +130,15 @@ export function DietSetupView({
       );
       return;
     }
+    if (goalType !== "maintain" && (goalType === "lose" ? goalKg >= weightKg : goalKg <= weightKg)) {
+      Alert.alert(
+        "Check your goal weight",
+        goalType === "lose"
+          ? "To lose weight, the goal must be less than your weight now."
+          : "To gain weight, the goal must be more than your weight now.",
+      );
+      return;
+    }
     setSaving(true);
     try {
       const birthYear = new Date().getFullYear() - age;

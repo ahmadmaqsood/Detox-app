@@ -4,6 +4,8 @@ import {
   HABIT_ICON_OPTIONS,
 } from '@/constants/habitIcons';
 import { addHabit, getHabitById, updateHabit } from '@/lib/firestoreDatabase';
+import { HABIT_SOURCE_LABEL, habitSource } from '@/lib/habitLink';
+import { noticeSavedLater } from '@/lib/savedLater';
 import type { HabitIcon, LifeArea, Mode, TimeSlot } from '@/lib/types';
 import { parseHabitIcon } from '@/lib/types';
 import { useMode } from '@/store/ModeContext';
@@ -11,7 +13,7 @@ import { useAppTheme } from '@/theme';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -148,6 +150,8 @@ export default function AddHabitScreen() {
   // More options state
   const [lifeArea, setLifeArea] = useState<LifeArea>('mental');
   const [customLifeArea, setCustomLifeArea] = useState('');
+  const [customLook, setCustomLook] = useState(!isEditing); // the preview shows the picked icon
+  const [customAreaOpen, setCustomAreaOpen] = useState(false);
   const [stackAnchor, setStackAnchor] = useState('');
   const [useTiers, setUseTiers] = useState(false);
   const [minVersion, setMinVersion] = useState('');
@@ -160,6 +164,8 @@ export default function AddHabitScreen() {
   const [iconCategoryFilter, setIconCategoryFilter] = useState<'all' | 'prayer' | 'learning' | 'fitness' | 'mind'>('all');
 
   const [saving, setSaving] = useState(false);
+  const scrollYRef = useRef(0); // coming back from an option returns to the same spot
+  const savingRef = useRef(false); // stops a double tap before the button is disabled
 
   // Colors adapted for current theme
   const bg = isDark ? '#0F172A' : '#F8FAFC';
@@ -201,11 +207,14 @@ export default function AddHabitScreen() {
         const parsedIcon = parseHabitIconSafe(h.icon);
         setSelectedIcon(parsedIcon);
         setSelectedColor(h.color || PALETTE_COLORS[0]);
+        setCustomLook(Boolean(h.customLook));
         setHabitMode(h.mode || 'home');
         setLifeArea(h.lifeArea || 'mental');
+        setCustomLifeArea(h.customLifeArea || '');
+        setCustomAreaOpen(Boolean(h.customLifeArea));
         setTarget(h.targetPerDay ?? 1);
         setDetoxOnly(Boolean(h.detoxOnly));
-        setTimeSlot(h.timeSlot || 'morning');
+        setTimeSlot(h.timeSlot || 'anytime');
         setStackAnchor(h.stackAnchorName || '');
         if (h.difficultyLevels) {
           setMinVersion(h.difficultyLevels.minimum || '');
@@ -278,7 +287,8 @@ export default function AddHabitScreen() {
 
   // Save handler
   const handleSave = async () => {
-    if (!name.trim() || saving) return;
+    if (!name.trim() || savingRef.current) return;
+    savingRef.current = true;
     try {
       setSaving(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -307,8 +317,10 @@ export default function AddHabitScreen() {
         name: name.trim(),
         icon: selectedIcon,
         color: selectedColor,
+        customLook: customLook || undefined,
         mode: habitMode,
         lifeArea,
+        customLifeArea: (customAreaOpen && customLifeArea.trim()) || undefined,
         achievementCategory: inferredAchievementCategory as
           | 'mental'
           | 'spiritual'
@@ -330,12 +342,17 @@ export default function AddHabitScreen() {
       }
       router.back();
     } catch (err) {
+      if (noticeSavedLater(err)) {
+        router.back();
+        return;
+      }
       console.error(isEditing ? 'Failed to update habit:' : 'Failed to add habit:', err);
       Alert.alert(
         'Error',
         isEditing ? 'Could not save changes. Please try again.' : 'Could not create habit. Please try again.'
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -434,7 +451,7 @@ export default function AddHabitScreen() {
                       key={item.label + idx}
                       onPress={() => {
                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        setSelectedIcon(item.icon);
+                        setSelectedIcon(item.icon); setCustomLook(true);
                       }}
                       style={[
                         styles.iconPickerTile,
@@ -471,7 +488,7 @@ export default function AddHabitScreen() {
                         key={item.label + idx}
                         onPress={() => {
                           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                          setSelectedIcon(item.icon);
+                          setSelectedIcon(item.icon); setCustomLook(true);
                         }}
                         style={[
                           styles.iconPickerTile,
@@ -507,7 +524,7 @@ export default function AddHabitScreen() {
                         key={item.label + idx}
                         onPress={() => {
                           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                          setSelectedIcon(item.icon);
+                          setSelectedIcon(item.icon); setCustomLook(true);
                         }}
                         style={[
                           styles.iconPickerTile,
@@ -543,7 +560,7 @@ export default function AddHabitScreen() {
                         key={item.label + idx}
                         onPress={() => {
                           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                          setSelectedIcon(item.icon);
+                          setSelectedIcon(item.icon); setCustomLook(true);
                         }}
                         style={[
                           styles.iconPickerTile,
@@ -579,7 +596,7 @@ export default function AddHabitScreen() {
                         key={item.label + idx}
                         onPress={() => {
                           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                          setSelectedIcon(item.icon);
+                          setSelectedIcon(item.icon); setCustomLook(true);
                         }}
                         style={[
                           styles.iconPickerTile,
@@ -643,19 +660,21 @@ export default function AddHabitScreen() {
         </Text>
 
         <ScrollView
+          keyboardShouldPersistTaps="handled"
           style={{ flex: 1 }}
           contentContainerStyle={[styles.subScreenScroll, { paddingBottom: insets.bottom + 80 }]}
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.lifeAreaGrid}>
             {LIFE_AREA_ITEMS.map((item) => {
-              const active = lifeArea === item.value;
+              const active = !customAreaOpen && lifeArea === item.value;
               return (
                 <Pressable
                   key={item.value}
                   onPress={() => {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                     setLifeArea(item.value);
+                    setCustomAreaOpen(false);
                   }}
                   style={[
                     styles.lifeAreaCard,
@@ -691,27 +710,40 @@ export default function AddHabitScreen() {
             {/* Custom option pill */}
             <Pressable
               onPress={() => {
-                Alert.prompt
-                  ? Alert.prompt(
-                      'Custom Life Area',
-                      'Enter your custom life area:',
-                      (text) => {
-                        if (text?.trim()) {
-                          setCustomLifeArea(text.trim());
-                          setLifeArea('mental');
-                        }
-                      }
-                    )
-                  : Alert.alert('Custom Life Area', 'You can tag your habit under the closest life area.');
+                setCustomAreaOpen(true);
+                setLifeArea('mental');
               }}
-              style={[styles.lifeAreaCard, { backgroundColor: cardBg, borderColor, borderStyle: 'dashed' }]}
+              style={[
+                styles.lifeAreaCard,
+                { backgroundColor: cardBg, borderColor, borderStyle: 'dashed' },
+                customAreaOpen && { borderColor: BRAND_PURPLE_BORDER },
+              ]}
             >
               <Ionicons name="add" size={18} color={textSecondary} style={{ marginRight: 6 }} />
               <Text style={[styles.lifeAreaCardText, { color: textSecondary }]}>
-                {customLifeArea ? customLifeArea : '+ Custom'}
+                {customLifeArea.trim() || 'Custom'}
               </Text>
             </Pressable>
           </View>
+
+          {customAreaOpen && (
+            <View
+              style={[
+                styles.anchorInputWrapper,
+                { backgroundColor: cardBg, borderColor: BRAND_PURPLE_BORDER, marginTop: 16 },
+              ]}
+            >
+              <TextInput
+                style={[styles.anchorTextInput, { color: textPrimary }]}
+                placeholder="Name your life area, e.g. Family"
+                placeholderTextColor={textMuted}
+                value={customLifeArea}
+                onChangeText={setCustomLifeArea}
+                maxLength={24}
+                autoFocus
+              />
+            </View>
+          )}
         </ScrollView>
 
         {/* Bottom Pinned Action */}
@@ -1091,6 +1123,7 @@ export default function AddHabitScreen() {
   // ═══════════════════════════════════════════════════════════════
   // MAIN SCREEN: CREATE / EDIT HABIT
   // ═══════════════════════════════════════════════════════════════
+  const linkedSource = habitSource(name);
   const modeDisplay = habitMode.charAt(0).toUpperCase() + habitMode.slice(1);
   const slotDisplay = timeSlot.charAt(0).toUpperCase() + timeSlot.slice(1);
 
@@ -1100,6 +1133,11 @@ export default function AddHabitScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
+        contentOffset={{ x: 0, y: scrollYRef.current }}
+        onScroll={(e) => {
+          scrollYRef.current = e.nativeEvent.contentOffset.y;
+        }}
+        scrollEventThrottle={64}
         style={{ flex: 1 }}
         contentContainerStyle={[
           styles.mainScroll,
@@ -1158,8 +1196,13 @@ export default function AddHabitScreen() {
             placeholder="e.g. Fajr prayer"
             placeholderTextColor={textMuted}
             selectionColor={BRAND_PURPLE}
-            autoFocus={!isEditing}
+            autoFocus={!isEditing && !name}
           />
+          {linkedSource ? (
+            <Text style={{ fontSize: 13, marginTop: 8, color: textSecondary }}>
+              Ticks itself when you log it in {HABIT_SOURCE_LABEL[linkedSource]}.
+            </Text>
+          ) : null}
         </View>
 
         {/* Icon and Color Section */}
@@ -1175,7 +1218,7 @@ export default function AddHabitScreen() {
                     key={q.label + idx}
                     onPress={() => {
                       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      setSelectedIcon(q.icon);
+                      setSelectedIcon(q.icon); setCustomLook(true);
                     }}
                     style={[
                       styles.quickIconBtn,
@@ -1224,7 +1267,7 @@ export default function AddHabitScreen() {
                     key={c}
                     onPress={() => {
                       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      setSelectedColor(c);
+                      setSelectedColor(c); setCustomLook(true);
                     }}
                     style={[
                       styles.paletteDot,
@@ -1367,7 +1410,9 @@ export default function AddHabitScreen() {
               <View style={styles.optionContent}>
                 <Text style={[styles.optionTitle, { color: textPrimary }]}>Life area</Text>
                 <Text style={[styles.optionSubtitle, { color: textMuted }]}>
-                  {LIFE_AREA_ITEMS.find((i) => i.value === lifeArea)?.label || 'Mental'}
+                  {(customAreaOpen && customLifeArea.trim()) ||
+                    LIFE_AREA_ITEMS.find((i) => i.value === lifeArea)?.label ||
+                    'Mental'}
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={textMuted} />

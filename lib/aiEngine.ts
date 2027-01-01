@@ -148,6 +148,9 @@ function getContextResponse(ctx: UserContext): string | null {
     ]);
   }
 
+  // Without access the rate is 0, which would read as "nothing done".
+  if (!ctx.access.habits) return null;
+
   if (
     ctx.timeOfDay === "night" &&
     ctx.completionRate < nightCompletionThreshold(ctx.level)
@@ -214,6 +217,8 @@ export function generateResponse(
   }
 
   if (matches(message, STREAK_WORDS)) {
+    if (!context.access.habits)
+      return "I can't see your habits and streaks. Turn that on in Settings → Privacy and lock.";
     if (context.streak === 0)
       return "Streak is at 0. Start building it today. One day at a time.";
     if (context.level === "advanced" && context.streak >= 14)
@@ -237,10 +242,13 @@ export function generateResponse(
     "What's the real problem? Be specific. I'll give you a plan.",
     "Talk to me. What's going on right now?",
     "Don't overthink it. Tell me what you're struggling with.",
-    `${context.completionRate}% done today. ${context.completionRate < 50 ? "You need to move. Start with one habit." : "Keep going. What's next?"}`,
     "Action beats thinking. Pick one habit and do it right now.",
     "Focus on what you can control. What's the next right thing to do?",
   ];
+  if (context.access.habits)
+    defaults.push(
+      `${context.completionRate}% done today. ${context.completionRate < 50 ? "You need to move. Start with one habit." : "Keep going. What's next?"}`,
+    );
   if (context.level === "beginner")
     defaults.push(
       "Pick the easiest habit on your list. Check it. Momentum beats planning.",
@@ -321,6 +329,13 @@ export async function generateHybridResponse(params: {
   } = params;
 
   if (focusScope === "health_report") {
+    if (!context.access.meals) {
+      return {
+        reply:
+          "The coach can't read your meals and weight right now. Turn it on in Settings → Privacy and lock to talk about this report.",
+        source: "local",
+      };
+    }
     const bundle = await buildHealthReportReference();
     const refBlock = healthReportContext || bundle.promptBlock;
 

@@ -5,10 +5,10 @@
  * - Live aggregators for App Drawer & Profile Screen (zero dummy numbers for new users).
  */
 
-import Storage from "expo-sqlite/kv-store";
+import Storage from "@/lib/userScopedStorage";
 import { doc, setDoc } from "firebase/firestore";
 
-import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { addCalendarDays, todayISO, toLocalISO } from "@/lib/dateUtils";
 import { getCurrentFirebaseUser, getFirestoreDb } from "@/lib/firebase";
 import {
   getAllHabits,
@@ -90,7 +90,7 @@ function syncProfileDocBackground(docId: string, data: Record<string, any>): voi
 export async function getUserProfilePrefs(): Promise<UserProfilePrefs> {
   const fbUser = getCurrentFirebaseUser();
   const creationIso = fbUser?.metadata?.creationTime
-    ? fbUser.metadata.creationTime.slice(0, 10)
+    ? toLocalISO(new Date(fbUser.metadata.creationTime))
     : todayISO();
 
   const defaults: UserProfilePrefs = {
@@ -177,20 +177,17 @@ export async function updateSupportContactPrefs(
   return next;
 }
 
-// ─── Places Prefs (Home, Hostel, Travel + Custom Places) ─────
+// ─── Places Prefs (Home, Hostel, Office, Travel + Custom Places) ─────
 
 export async function getPlacesPrefs(fallbackMode: Mode = "hostel"): Promise<PlacesPrefs> {
-  const safeMode = fallbackMode === "office" ? "hostel" : fallbackMode;
   const defaults: PlacesPrefs = {
-    activePlaceId: safeMode,
+    activePlaceId: fallbackMode,
     autoSwitchEnabled: false,
     customPlaces: [],
     updatedAt: 0,
   };
   const stored = await readJson<Partial<PlacesPrefs> | null>(KEYS.placesPrefs, null);
-  const merged = { ...defaults, ...(stored ?? {}) };
-  if (merged.activePlaceId === "office") merged.activePlaceId = "hostel";
-  return merged;
+  return { ...defaults, ...(stored ?? {}) };
 }
 
 export async function updatePlacesPrefs(
@@ -243,6 +240,7 @@ export function resolvePlaceLabel(prefs: PlacesPrefs, currentMode: Mode): string
   const active = prefs.activePlaceId || currentMode;
   if (active === "home") return "Home";
   if (active === "hostel") return "Hostel";
+  if (active === "office") return "Office";
   if (active === "travel") return "Travel";
   const found = prefs.customPlaces.find((p) => p.id === active);
   return found?.name ?? "Hostel";
@@ -265,11 +263,11 @@ export async function toggleHabitPaused(
   } else {
     delete nextMeta[habit.id];
   }
-  await writeJson(KEYS.pausedMeta, nextMeta);
   await updateHabit(habit.id, {
     archived: paused,
     lifecycleStage: paused ? "archived" : "maintaining",
-  }).catch(() => { });
+  });
+  await writeJson(KEYS.pausedMeta, nextMeta);
   return nextMeta;
 }
 
@@ -383,8 +381,8 @@ export async function getActiveAndPausedHabitCounts(): Promise<{
   active: number;
   paused: number;
 }> {
-  const habits = await getAllHabits().catch(() => [] as Habit[]);
-  const active = habits.filter((h) => !h.archived && h.mode !== "office").length;
-  const paused = habits.filter((h) => Boolean(h.archived) && h.mode !== "office").length;
+  const habits = await getAllHabits(undefined, false, true).catch(() => [] as Habit[]);
+  const active = habits.filter((h) => !h.archived).length;
+  const paused = habits.filter((h) => Boolean(h.archived)).length;
   return { active, paused };
 }

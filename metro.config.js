@@ -18,4 +18,20 @@ const extraWatchFolders = [
 ].map((name) => path.resolve(projectRoot, "node_modules", name));
 config.watchFolders = [...(config.watchFolders ?? []), ...extraWatchFolders];
 
+// Send the app's "expo-haptics" imports through lib/haptics.ts, which applies the Vibration setting.
+const hapticsWrapper = path.resolve(projectRoot, "lib/haptics.ts");
+const defaultResolveRequest = config.resolver.resolveRequest;
+config.resolver.resolveRequest = (context, moduleName, platform) => {
+  const resolve = defaultResolveRequest ?? context.resolveRequest;
+  const origin = context.originModulePath;
+  if (
+    moduleName === "expo-haptics" &&
+    origin !== hapticsWrapper &&
+    !origin.includes(`${path.sep}node_modules${path.sep}`)
+  ) {
+    return { type: "sourceFile", filePath: hapticsWrapper };
+  }
+  return resolve(context, moduleName, platform);
+};
+
 module.exports = config;

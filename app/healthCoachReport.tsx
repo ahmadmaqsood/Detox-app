@@ -5,6 +5,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { LightStatusBar } from "@/components/spiritual/LightStatusBar";
 import { CoachFigure } from "@/components/health/figures/CoachFigure";
 import { todayISO } from "@/lib/dateUtils";
 import { isCaloriesOnTarget } from "@/lib/health/calculations";
@@ -106,7 +107,7 @@ export default function HealthCoachReportScreen() {
       const firstD = new Date(snapshots[0].date + "T12:00:00");
       const lastD = new Date(snapshots[snapshots.length - 1].date + "T12:00:00");
       setRangeLabel(
-        `${firstD.getDate()} to ${lastD.toLocaleDateString("en-GB", { day: "numeric", month: "long" })}`,
+        `${firstD.getMonth() === lastD.getMonth() ? firstD.getDate() : firstD.toLocaleDateString("en-GB", { day: "numeric", month: "long" })} to ${lastD.toLocaleDateString("en-GB", { day: "numeric", month: "long" })}`,
       );
     }
 
@@ -149,7 +150,7 @@ export default function HealthCoachReportScreen() {
 
   const heroHeadline = useMemo(() => {
     const first = insights[0];
-    if (!first) return "Building your weekly baseline.";
+    if (!first) return "Getting to know your week.";
     if (first.id === "sleep_calories" || first.id === "sleep_steps") {
       return "Food is under control. Now fix your sleep.";
     }
@@ -159,7 +160,7 @@ export default function HealthCoachReportScreen() {
   const weeklyGoalText = useMemo(() => {
     const first = insights[0];
     if (!first) {
-      return "Log your meals, water, steps, and sleep for 3+ days to set a personal weekly goal";
+      return "Log your meals, water, steps and sleep for 3 days";
     }
     if (first.id === "sleep_calories" || first.id === "sleep_steps") {
       return "In bed by 11:15 PM, five nights out of seven";
@@ -274,6 +275,7 @@ export default function HealthCoachReportScreen() {
 
   return (
     <View style={styles.root}>
+      <LightStatusBar />
       {/* Dark #1d1d42 Rounded-Bottom Hero */}
       <View style={[styles.darkHero, { paddingTop: insets.top + 8 }]}>
         <View style={styles.heroNav}>
@@ -334,9 +336,9 @@ export default function HealthCoachReportScreen() {
         {/* Insight Cards w/ Visual Comparison Bars + Toggleable Action Pills */}
         {insights.length === 0 ? (
           <View style={[styles.card, { alignItems: "center", paddingVertical: 26, gap: 6 }]}>
-            <Text style={styles.cardTitle}>Gathering patterns</Text>
+            <Text style={styles.cardTitle}>Not enough days yet</Text>
             <Text style={[styles.finding, { textAlign: "center" }]}>
-              Keep logging meals, sleep, steps & water. Data-backed findings unlock once comparison groups reach 3+ days.
+              Keep logging your meals, water, steps and sleep. After a few more days you see here what helps you.
             </Text>
           </View>
         ) : (

@@ -29,7 +29,7 @@ import {
   AuthInput,
   MintPrimaryButton,
 } from "@/components/auth/AuthPrimitives";
-import { requestDiscreetResetCode } from "@/lib/auth/authService";
+import { requestPasswordReset } from "@/lib/auth/authService";
 
 export default function ForgotPasswordScreen() {
   const insets = useSafeAreaInsets();
@@ -39,7 +39,7 @@ export default function ForgotPasswordScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onSendCode = useCallback(async () => {
+  const onSendLink = useCallback(async () => {
     setError(null);
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes("@") || !cleanEmail.includes(".")) {
@@ -49,21 +49,17 @@ export default function ForgotPasswordScreen() {
 
     setBusy(true);
     try {
-      const { otp, provider } = await requestDiscreetResetCode(cleanEmail);
+      await requestPasswordReset(cleanEmail);
       void Haptics.notificationAsync(
         Haptics.NotificationFeedbackType.Success,
       ).catch(() => {});
 
       router.push({
         pathname: "/(auth)/verify-code" as any,
-        params: {
-          email: cleanEmail,
-          // In dev/sandbox fallback without Brevo/Resend key, pass hint so tester can verify smoothly
-          devHint: provider === "firebase_and_otp" ? otp : "",
-        },
+        params: { email: cleanEmail },
       });
     } catch {
-      setError("Could not send code right now. Check your connection and try again.");
+      setError("Could not send the email right now. Check your connection and try again.");
       void Haptics.notificationAsync(
         Haptics.NotificationFeedbackType.Error,
       ).catch(() => {});
@@ -92,7 +88,7 @@ export default function ForgotPasswordScreen() {
           <AuthAvatar mood="happy" size={102} />
           <Text style={styles.title}>Forgot your password?</Text>
           <Text style={styles.subtitle}>
-            It happens. We'll email you a 6-digit code.
+            It happens. We'll email you a link to set a new one.
           </Text>
         </View>
 
@@ -107,7 +103,7 @@ export default function ForgotPasswordScreen() {
             placeholder="name@example.com"
             keyboardType="email-address"
             returnKeyType="done"
-            onSubmitEditing={onSendCode}
+            onSubmitEditing={onSendLink}
           />
 
           <View style={styles.privacyBanner}>
@@ -118,7 +114,7 @@ export default function ForgotPasswordScreen() {
               style={{ marginTop: 1 }}
             />
             <Text style={styles.privacyText}>
-              The email only says "Your code". It never mentions urges or habits.
+              The email is only about your password. It never mentions urges or habits.
             </Text>
           </View>
 
@@ -133,8 +129,8 @@ export default function ForgotPasswordScreen() {
         ]}
       >
         <MintPrimaryButton
-          title="Send me a code"
-          onPress={onSendCode}
+          title="Email me a link"
+          onPress={onSendLink}
           loading={busy}
         />
       </View>

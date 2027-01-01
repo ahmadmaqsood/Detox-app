@@ -14,6 +14,9 @@ import {
   type HistoryMetricKey,
   type MatrixRowSpec,
 } from "@/components/health/history/HistoryCharts";
+import { useLiveSync } from "@/lib/liveSync";
+import { balanceText, dietBalance } from "@/lib/health/dietBalance";
+import { todayISO } from "@/lib/dateUtils";
 import {
   calculateWeightForecast,
   isCaloriesOnTarget,
@@ -26,11 +29,13 @@ import {
   getAllWeightLogs,
   getCurrentDailyTargets,
   getDailySnapshotsRange,
+  getDietDays,
   getGoalsOrDefaults,
 } from "@/lib/health/healthStorage";
 import type {
   DailyHealthSnapshot,
   DailyTargets,
+  DietDay,
   WeightLog,
 } from "@/lib/health/types";
 
@@ -110,6 +115,8 @@ export default function HealthTrendsScreen() {
   const [selectedBarIdx, setSelectedBarIdx] = useState(12);
   const [snaps, setSnaps] = useState<DailyHealthSnapshot[]>([]);
   const [weights, setWeights] = useState<WeightLog[]>([]);
+  const [dietDays, setDietDays] = useState<DietDay[]>([]);
+  const [shown, setShown] = useState(7);
   const [targets, setTargets] = useState<DailyTargets | null>(null);
   const [goals, setGoals] = useState({
     waterGoalMl: 2500,
@@ -120,18 +127,22 @@ export default function HealthTrendsScreen() {
   });
 
   const load = useCallback(async () => {
-    const [data, wl, tgt, g] = await Promise.all([
+    const [data, wl, tgt, g, diet] = await Promise.all([
       getDailySnapshotsRange(13),
       getAllWeightLogs(),
       getCurrentDailyTargets(),
       getGoalsOrDefaults(),
+      getDietDays(),
     ]);
     setSnaps(data);
+    setDietDays(diet);
     setWeights(wl);
     setTargets(tgt);
     setGoals(g);
     setSelectedBarIdx(Math.max(0, data.length - 1));
   }, []);
+
+  useLiveSync("health", load);
 
   useFocusEffect(
     useCallback(() => {
@@ -140,8 +151,13 @@ export default function HealthTrendsScreen() {
   );
 
   const last7 = useMemo(() => snaps.slice(-7), [snaps]);
-  const newest6 = useMemo(() => [...snaps].reverse().slice(0, 6), [snaps]);
+  const newestDays = useMemo(() => [...snaps].reverse().slice(0, shown), [snaps, shown]);
   const targetKcal = targets?.kcal ?? 1870;
+  // A day is judged by the target it had then, not by today's
+  const targetOn = useCallback(
+    (date: string) => dietDays.find((d) => d.localDate === date)?.targetKcal ?? targetKcal,
+    [dietDays, targetKcal],
+  );
 
   // 7-day averages for `Everything` tab (matching prototype!)
   const avg7Kcal = avg(last7.filter((d) => d.kcal > 0).map((d) => d.kcal));
@@ -171,7 +187,7 @@ export default function HealthTrendsScreen() {
     if (last7.length < 2) return "last 7 days";
     const first = new Date(last7[0].date + "T12:00:00");
     const last = new Date(last7[last7.length - 1].date + "T12:00:00");
-    return `${first.getDate()} to ${last.toLocaleDateString("en-GB", { day: "numeric", month: "long" })}`;
+    return `${first.getMonth() === last.getMonth() ? first.getDate() : first.toLocaleDateString("en-GB", { day: "numeric", month: "long" })} to ${last.toLocaleDateString("en-GB", { day: "numeric", month: "long" })}`;
   }, [last7]);
 
   const matrixRows: MatrixRowSpec[] = useMemo(
@@ -181,9 +197,9 @@ export default function HealthTrendsScreen() {
         label: "Calories",
         color: "#4f3eef",
         cells: last7.map((d) => ({
-          ok: isCaloriesOnTarget(d.kcal, targetKcal),
-          over: d.kcal > targetKcal * 1.05,
-          ratio: targetKcal > 0 ? Math.min(1, d.kcal / targetKcal) : 0,
+          ok: isCaloriesOnTarget(d.kcal, targetOn(d.date)),
+          over: d.kcal > targetOn(d.date) * 1.05,
+          ratio: targetOn(d.date) > 0 ? Math.min(1, d.kcal / targetOn(d.date)) : 0,
         })),
       },
       {
@@ -214,7 +230,7 @@ export default function HealthTrendsScreen() {
         })),
       },
     ],
-    [last7, targetKcal, goals],
+    [last7, targetOn, goals],
   );
 
   // Build 13-bar series for active bar metric
@@ -225,8 +241,8 @@ export default function HealthTrendsScreen() {
         weekdayLetter: weekdayLetter(d.date),
         shortDate: formatShortDay(d.date),
         value: d.kcal,
-        displayValue: `${d.kcal.toLocaleString()} kcal`,
-        onTarget: isCaloriesOnTarget(d.kcal, targetKcal),
+        displayValue: d.kcal > 0 ? `${d.kcal.toLocaleString()} kcal` : "No log",
+        onTarget: isCaloriesOnTarget(d.kcal, targetOn(d.date)),
       }));
       return {
         avgDisplay: avg13Kcal.toLocaleString(),
@@ -245,7 +261,7 @@ export default function HealthTrendsScreen() {
         weekdayLetter: weekdayLetter(d.date),
         shortDate: formatShortDay(d.date),
         value: d.waterMl,
-        displayValue: `${d.waterMl.toLocaleString()} ml`,
+        displayValue: d.waterMl > 0 ? `${d.waterMl.toLocaleString()} ml` : "No log",
         onTarget: isWaterOnTarget(d.waterMl, goals.waterGoalMl),
       }));
       return {
@@ -265,7 +281,7 @@ export default function HealthTrendsScreen() {
         weekdayLetter: weekdayLetter(d.date),
         shortDate: formatShortDay(d.date),
         value: d.steps,
-        displayValue: d.steps.toLocaleString(),
+        displayValue: d.steps > 0 ? d.steps.toLocaleString() : "No log",
         onTarget: isStepsOnTarget(d.steps, goals.stepsGoal),
       }));
       return {
@@ -293,14 +309,14 @@ export default function HealthTrendsScreen() {
         avgLabel: "a night",
         hitCount: bars.filter((b) => b.onTarget).length,
         goalValue: goals.sleepGoalMin,
-        goalLegend: `Goal ${Math.round(goals.sleepGoalMin / 60)} h`,
+        goalLegend: `Goal ${formatSpacedSleep(goals.sleepGoalMin)}`,
         accentColor: "#5b4fd6",
         softColor: "#b7affa",
         bars,
       };
     }
     return null;
-  }, [tab, snaps, targetKcal, goals, avg13Kcal, avg13Water, avg13Steps, avg13Sleep]);
+  }, [tab, snaps, targetKcal, targetOn, goals, avg13Kcal, avg13Water, avg13Steps, avg13Sleep]);
 
   // Metric-specific live Coach text (matching prototype copy style!)
   const coachText = useMemo(() => {
@@ -323,7 +339,13 @@ export default function HealthTrendsScreen() {
     }
     if (tab === "water") {
       const hits = snaps.filter((d) => isWaterOnTarget(d.waterMl, goals.waterGoalMl)).length;
-      return `You hit ${goals.waterGoalMl.toLocaleString()} ml on ${hits} of ${snaps.length} days. Rest days need the hourly alert most.`;
+      const gw = avg(gymDays.filter((d) => d.waterMl > 0).map((d) => d.waterMl));
+      const rw = avg(restDays.filter((d) => d.waterMl > 0).map((d) => d.waterMl));
+      const tip =
+        gw > rw + 200 && rw > 0
+          ? "Rest days need the hourly alert most."
+          : "A glass every hour from 9 AM gets you there.";
+      return `You hit ${goals.waterGoalMl.toLocaleString()} ml on ${hits} of ${snaps.length} days. ${tip}`;
     }
     if (tab === "steps") {
       const gs = avg(gymDays.filter((d) => d.steps > 0).map((d) => d.steps));
@@ -343,7 +365,11 @@ export default function HealthTrendsScreen() {
     }
     const fc = calculateWeightForecast(weights, goals.goalKg);
     if (fc.weeklyPaceKg != null) {
-      return `About ${Math.abs(fc.weeklyPaceKg).toFixed(1)} kg a week. Steady progress is the kind that stays off.`;
+      const pace = Math.abs(fc.weeklyPaceKg).toFixed(1);
+      if (fc.forecastDateIso) return `About ${pace} kg a week towards your goal of ${goals.goalKg} kg.`;
+      return pace === "0.0"
+        ? "Your weight is steady."
+        : `Your weight is moving ${pace} kg a week away from your goal of ${goals.goalKg} kg.`;
     }
     return "Weigh in once a week after waking up and before eating for the clearest trend.";
   }, [tab, gymDays, restDays, shortSleepDays, restedDays, snaps, targetKcal, targets, goals, weights]);
@@ -400,6 +426,7 @@ export default function HealthTrendsScreen() {
                 Haptics.selectionAsync().catch(() => { });
                 setTab(t.key);
                 setSelectedBarIdx(Math.max(0, snaps.length - 1));
+                setShown(7);
               }}
               style={[styles.tabPill, active && styles.tabPillActive]}
             >
@@ -505,7 +532,7 @@ export default function HealthTrendsScreen() {
         {/* Bottom Card: "Weigh-ins" (Weight tab) OR "Open a day" (other 5 tabs) */}
         <View style={styles.listCard}>
           <Text style={styles.listHeading}>
-            {tab === "weight" ? "Weigh-ins" : "Open a day"}
+            {tab === "weight" ? "Weigh-ins" : tab === "calories" ? "Your diet, day by day" : "Open a day"}
           </Text>
 
           {tab === "weight" ? (
@@ -514,7 +541,7 @@ export default function HealthTrendsScreen() {
             ) : (
               [...weights]
                 .reverse()
-                .slice(0, 6)
+                .slice(0, shown)
                 .map((w, idx, arr) => (
                   <Pressable
                     key={w.id}
@@ -536,9 +563,57 @@ export default function HealthTrendsScreen() {
                   </Pressable>
                 ))
             )
+          ) : tab === "calories" ? (
+            dietDays.length === 0 ? (
+              <Text style={styles.emptyTxt}>
+                Log a meal, and every day is kept here with what was over or short.
+              </Text>
+            ) : (
+              dietDays.slice(0, shown).map((day, idx, arr) => {
+                const isToday = day.localDate === todayISO();
+                const [kcal, ...rest] = dietBalance(day);
+                return (
+                  <Pressable
+                    key={day.localDate}
+                    onPress={() =>
+                      router.push({
+                        pathname: "/healthDayDetail",
+                        params: { date: day.localDate },
+                      } as any)
+                    }
+                    style={[styles.dietRow, idx < arr.length - 1 && styles.rowBorder]}
+                  >
+                    <View style={{ flex: 1, gap: 3 }}>
+                      <View style={styles.dietTop}>
+                        <Text style={styles.dayDate}>
+                          {isToday ? "Today" : formatShortDay(day.localDate)}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.dayVal,
+                            { color: kcal.state === "over" ? "#8a5200" : kcal.state === "ok" ? "#066b4c" : "#3a2fd0" },
+                          ]}
+                        >
+                          {balanceText(kcal, isToday)}
+                        </Text>
+                      </View>
+                      <Text style={styles.dietSub}>
+                        {day.kcal.toLocaleString()} of {day.targetKcal.toLocaleString()} kcal
+                      </Text>
+                      <Text style={styles.dietSub}>
+                        {rest
+                          .map((r) => `${r.label} ${balanceText(r, isToday).toLowerCase()}`)
+                          .join(" · ")}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={17} color="#8a92a6" />
+                  </Pressable>
+                );
+              })
+            )
           ) : (
-            newest6.map((day, idx) => {
-              const calOk = isCaloriesOnTarget(day.kcal, targetKcal);
+            newestDays.map((day, idx) => {
+              const calOk = isCaloriesOnTarget(day.kcal, targetOn(day.date));
               const waterOk = isWaterOnTarget(day.waterMl, goals.waterGoalMl);
               const stepsOk = isStepsOnTarget(day.steps, goals.stepsGoal);
               const sleepOk = isSleepOnTarget(day.sleepMin, goals.sleepGoalMin);
@@ -549,12 +624,9 @@ export default function HealthTrendsScreen() {
               if (tab === "all") {
                 dotColor = goalsHit >= 3 ? "#069166" : "#f0a020";
                 rightVal = `${goalsHit} of 4 goals`;
-              } else if (tab === "calories") {
-                dotColor = calOk ? "#4f3eef" : "#f0a020";
-                rightVal = `${day.kcal.toLocaleString()} kcal`;
               } else if (tab === "water") {
                 dotColor = waterOk ? "#2f6fe6" : "#f0a020";
-                rightVal = `${day.waterMl.toLocaleString()} ml`;
+                rightVal = day.waterMl > 0 ? `${day.waterMl.toLocaleString()} ml` : "No log";
               } else if (tab === "steps") {
                 dotColor = stepsOk ? "#069166" : "#f0a020";
                 rightVal = day.steps.toLocaleString();
@@ -574,7 +646,7 @@ export default function HealthTrendsScreen() {
                   }
                   style={[
                     styles.dayRow,
-                    idx < newest6.length - 1 && styles.rowBorder,
+                    idx < newestDays.length - 1 && styles.rowBorder,
                   ]}
                 >
                   <View style={[styles.dot, { backgroundColor: dotColor }]} />
@@ -584,6 +656,16 @@ export default function HealthTrendsScreen() {
                 </Pressable>
               );
             })
+          )}
+          {shown <
+            (tab === "weight" ? weights : tab === "calories" ? dietDays : snaps).length && (
+            <Pressable
+              onPress={() => setShown((n) => n + 14)}
+              accessibilityRole="button"
+              style={styles.moreBtn}
+            >
+              <Text style={styles.moreText}>Show more</Text>
+            </Pressable>
           )}
         </View>
       </ScrollView>
@@ -728,6 +810,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
+  dietRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12 },
+  dietTop: { flexDirection: "row", alignItems: "baseline", gap: 10 },
+  dietSub: { fontSize: 13, lineHeight: 18, fontWeight: "600", color: "#5c6475" },
+  moreBtn: { minHeight: 48, alignItems: "center", justifyContent: "center" },
+  moreText: { fontSize: 14.5, fontWeight: "700", color: "#3a2fd0" },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: "#e9eaf2" },
   dot: { width: 10, height: 10, borderRadius: 5 },
   dayDate: { flex: 1, fontSize: 15, fontWeight: "700", color: "#111827" },

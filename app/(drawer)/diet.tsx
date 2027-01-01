@@ -1,8 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import { type DrawerNavigationProp } from "@react-navigation/drawer";
 import * as Haptics from "expo-haptics";
-import { useFocusEffect, useNavigation, useRouter } from "expo-router";
-import { useCallback, useRef, useState } from "react";
+import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { HabitLoader } from "@/components/HabitLoader";
@@ -16,9 +16,9 @@ import {
 } from "@/components/health/diet/MealFlowModals";
 import { HealthBottomNav } from "@/components/health/HealthBottomNav";
 import { HealthHeader } from "@/components/health/HealthPrimitives";
+import { useLiveSync } from "@/lib/liveSync";
 import { todayISO } from "@/lib/dateUtils";
 import { parseMealWithAi } from "@/lib/health/aiMealParser";
-import { computeItemMacros, sumMealTotals, sumSlotItems } from "@/lib/health/calculations";
 import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
 import {
@@ -26,6 +26,7 @@ import {
   deleteMealRecord,
   getCurrentDailyTargets,
   getCustomFoods,
+  saveCustomFood,
   getDailySnapshotsRange,
   getHealthProfile,
   getLatestCoachReport,
@@ -37,6 +38,7 @@ import {
   saveMealRecord,
 } from "@/lib/health/healthStorage";
 import { HEALTH_COLORS } from "@/lib/health/healthTheme";
+import { logPlannedMeal } from "@/lib/health/plannedMeal";
 import type {
   DailyTargets,
   DishVisualKind,
@@ -52,10 +54,17 @@ export default function DietScreen() {
   const navigation = useNavigation<DrawerNavigationProp<any>>();
   const router = useRouter();
   const day = todayISO();
+  const dayLabel = new Date().toLocaleDateString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  });
 
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<HealthProfile | null>(null);
-  const [showSetup, setShowSetup] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [editingSetup, setShowSetup] = useState(false);
+  const showSetup = needsSetup || editingSetup;
   const [targets, setTargets] = useState<DailyTargets | null>(null);
   const [meals, setMeals] = useState<MealRecord[]>([]);
   const [slots, setSlots] = useState<MealSlot[]>([]);
@@ -67,6 +76,7 @@ export default function DietScreen() {
 
   // Flow modals
   const [addOpen, setAddOpen] = useState(false);
+  const [replacing, setReplacing] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanLabel, setScanLabel] = useState("Reading your meal...");
   const [scanKind, setScanKind] = useState<DishVisualKind>("plate");
@@ -102,9 +112,7 @@ export default function DietScreen() {
       setSlots(mealSlots);
       setWaterLogs(dayWater);
       setCustomFoods(cFoods);
-      if (!prof?.setupCompleted) {
-        setShowSetup(true);
-      }
+      setNeedsSetup(!prof?.setupCompleted);
       if (report?.insights?.[0]) {
         setCoachTip(report.insights[0].finding);
       } else if (snaps[snaps.length - 1]?.proteinG > 0 && tgt) {
@@ -119,6 +127,8 @@ export default function DietScreen() {
       setLoading(false);
     }
   }, [day]);
+
+  useLiveSync("health", load);
 
   useFocusEffect(
     useCallback(() => {
@@ -135,59 +145,22 @@ export default function DietScreen() {
     const newTargets = await saveHealthProfile(next);
     setProfile(next);
     setTargets(newTargets);
+    setNeedsSetup(false);
     setShowSetup(false);
     void rebuildHealthNotifications();
     await load();
   };
 
-  const handleLogPlannedSlot = async (slot: MealSlot) => {
-    const nowIso = new Date().toISOString();
-    const items = slot.items.map((it) => {
-      const m = computeItemMacros(
-        {
-          kcal: it.kcalPer100g,
-          protein: it.proteinPer100g,
-          carbs: it.carbsPer100g,
-          fat: it.fatPer100g,
-        },
-        it.grams,
-      );
-      return {
-        id: makeId("mi"),
-        foodId: it.foodId,
-        name: it.name,
-        grams: it.grams,
-        ...m,
-        kcalPer100g: it.kcalPer100g,
-        proteinPer100g: it.proteinPer100g,
-        carbsPer100g: it.carbsPer100g,
-        fatPer100g: it.fatPer100g,
-        isEstimate: false,
-      };
-    });
-    const tot = sumMealTotals(items.length > 0 ? items : []);
-    const fallbackSum = sumSlotItems(slot.items);
-    const mealTitle = slot.items.map((i) => i.name).slice(0, 2).join(" & ") || slot.name;
-    const visual = slot.dishVisual ?? resolveDishVisual(mealTitle, items);
-    const meal: MealRecord = {
-      id: makeId("meal"),
-      slotId: slot.id,
-      slotName: slot.name,
-      title: mealTitle,
-      eatenAt: nowIso,
-      localDate: day,
-      source: "plan",
-      status: "eaten",
-      kcal: tot.kcal || fallbackSum.kcal,
-      proteinG: tot.proteinG || fallbackSum.proteinG,
-      carbsG: tot.carbsG || fallbackSum.carbsG,
-      fatG: tot.fatG || fallbackSum.fatG,
-      items,
-      dishVisual: visual,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    await saveMealRecord(meal);
+  const openAddMeal = (insteadOf?: MealSlot) => {
+    setReplacing(insteadOf?.name ?? null);
+    setAddOpen(true);
+  };
+
+  const handleLogPlannedSlot = async (slot: MealSlot, again = false) => {
+    // A meal time without foods: ask what it was
+    if (slot.items.length === 0) return openAddMeal(slot);
+    const meal = await logPlannedMeal(slot, "eaten", again);
+    if (!meal) return;
     void rebuildHealthNotifications();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
     setLoggedInfo({
@@ -197,14 +170,27 @@ export default function DietScreen() {
       carbsG: meal.carbsG,
       fatG: meal.fatG,
       totalEaten: eatenKcal + meal.kcal,
-      dishVisual: visual,
+      dishVisual: meal.dishVisual ?? "plate",
     });
     await load();
   };
 
-  const handleReadWithAi = async (text: string, source: "text" | "photo") => {
+  /** The add sheet comes back after the message: opened together, it would cover the message. */
+  const explainThenReopen = (title: string, message: string) => {
+    const reopen = () => setAddOpen(true);
+    Alert.alert(title, message, [{ text: "OK", onPress: reopen }], {
+      cancelable: true,
+      onDismiss: reopen,
+    });
+  };
+
+  const handleReadWithAi = async (
+    text: string,
+    source: "text" | "photo",
+    imageBase64?: string,
+  ): Promise<boolean> => {
     setAddOpen(false);
-    setScanLabel("Reading your meal with Qwen AI...");
+    setScanLabel("Reading your meal...");
     setScanKind(resolveDishVisual(text));
     setScanning(true);
     const ctrl = new AbortController();
@@ -214,24 +200,32 @@ export default function DietScreen() {
       const parsed = await parseMealWithAi({
         text,
         source,
+        imageBase64,
         signal: ctrl.signal,
       });
       setScanning(false);
       if (!parsed.isFood || parsed.items.length === 0) {
-        Alert.alert("Could not recognize food", parsed.question ?? "Try searching the food database directly.");
-        setAddOpen(true);
-        return;
+        explainThenReopen(
+          "No food found",
+          source === "photo"
+            ? "Try a clearer photo of the plate, or type your meal."
+            : (parsed.question ?? "Try other words, or search the food list."),
+        );
+        return false;
       }
       setDraft(parsed);
+      return true;
     } catch (err: any) {
       setScanning(false);
-      if (err?.message === "ABORTED" || ctrl.signal.aborted) return;
+      if (err?.message === "ABORTED" || ctrl.signal.aborted) return false;
       const msg =
         err?.message === "DAILY_PARSE_LIMIT_REACHED"
-          ? "You hit today's free AI meal parse limit. Use offline search or planned meals."
-          : "AI reader is unavailable right now (offline or rate limit). You can still log via search.";
-      Alert.alert("Fallback to manual search", msg);
-      setAddOpen(true);
+          ? "You have used today's AI readings. Search the food list or log a planned meal."
+          : String(err?.message).startsWith("GROQ_HTTP_429")
+            ? "The AI reader is busy. Try again in a few minutes, or search the food list."
+            : "The AI reader isn't available right now. Your text is still here, or search the food list.";
+      explainThenReopen("Could not read your meal", msg);
+      return false;
     }
   };
 
@@ -303,6 +297,41 @@ export default function DietScreen() {
     await load();
   };
 
+  const handleOpenMeal = (meal: MealRecord, slot?: MealSlot) => {
+    const skipped = meal.status === "skipped";
+    Alert.alert(
+      skipped ? `${meal.slotName}, skipped` : meal.title,
+      skipped
+        ? "Did you eat it after all?"
+        : `${meal.kcal} kcal, ${Math.round(meal.proteinG)} g protein`,
+      [
+        { text: "Close", style: "cancel" },
+        ...(skipped && slot ? [{ text: "I ate it", onPress: () => void handleLogPlannedSlot(slot) }] : []),
+        {
+          text: skipped ? "Undo skip" : "Remove",
+          style: "destructive" as const,
+          onPress: () => void handleDeleteMeal(meal.id),
+        },
+      ],
+    );
+  };
+
+  // Other screens open the add sheet here: ?add=1, or the id of the meal time it is for
+  const { add, setup } = useLocalSearchParams<{ add?: string; setup?: string }>();
+  useEffect(() => {
+    if (!add || loading) return;
+    router.setParams({ add: undefined });
+    if (!needsSetup) setShowSetup(false);
+    if (!needsSetup) openAddMeal(slots.find((s) => s.id === add));
+  }, [add, loading, needsSetup, router, slots]);
+
+  // "Change goal" on the Weight screen
+  useEffect(() => {
+    if (!setup || loading) return;
+    router.setParams({ setup: undefined });
+    setShowSetup(true);
+  }, [setup, loading, router]);
+
   if (loading || !targets) {
     return (
       <View style={styles.loaderRoot}>
@@ -315,7 +344,7 @@ export default function DietScreen() {
     <View style={styles.root}>
       <HealthHeader
         title={showSetup ? "Diet Setup" : "Diet"}
-        subtitle={showSetup ? "Personal targets" : day}
+        subtitle={showSetup ? "Personal targets" : dayLabel}
         leftIcon="menu"
         onLeftPress={() => navigation.openDrawer()}
         rightNode={
@@ -329,7 +358,7 @@ export default function DietScreen() {
             </Pressable>
           ) : profile?.setupCompleted ? (
             <Pressable onPress={() => setShowSetup(false)}>
-              <Text style={styles.cancelText}>Done</Text>
+              <Text style={styles.cancelText}>Cancel</Text>
             </Pressable>
           ) : undefined
         }
@@ -347,20 +376,20 @@ export default function DietScreen() {
             waterGoalMl={profile?.waterGoalMl ?? 2500}
             coachTip={coachTip}
             onLogSlot={handleLogPlannedSlot}
-            onOpenAddMeal={() => setAddOpen(true)}
+            onOpenAddMeal={openAddMeal}
             onOpenPlan={() => router.push("/dietPlan" as any)}
             onOpenWater={() => router.push("/dietWater" as any)}
             onQuickWater={handleQuickWater}
             onOpenTrends={() => router.push("/healthTrends?metric=calories&source=diet" as any)}
             onOpenCoachReport={() => router.push("/healthCoachReport?source=diet" as any)}
             onOpenReminders={() => router.push("/healthReminders" as any)}
-            onDeleteMeal={handleDeleteMeal}
+            onOpenMeal={handleOpenMeal}
             onOpenSetup={() => setShowSetup(true)}
           />
           <HealthBottomNav
             module="diet"
             active="today"
-            onFabPress={() => setAddOpen(true)}
+            onFabPress={() => openAddMeal()}
           />
         </>
       )}
@@ -372,9 +401,14 @@ export default function DietScreen() {
         onClose={() => setAddOpen(false)}
         onReadWithAi={handleReadWithAi}
         onPickFood={handlePickFood}
+        onSaveOwnFood={(food) => {
+          setCustomFoods((list) => [food, ...list.filter((f) => f.id !== food.id)]);
+          void saveCustomFood(food);
+          handlePickFood(food);
+        }}
         onQuickSlot={(slot) => {
           setAddOpen(false);
-          void handleLogPlannedSlot(slot);
+          void handleLogPlannedSlot(slot, true);
         }}
       />
 
@@ -394,6 +428,7 @@ export default function DietScreen() {
         leftBeforeKcal={leftBeforeKcal}
         targetKcal={targets.kcal}
         slots={slots}
+        preferredSlot={replacing}
         onClose={() => setDraft(null)}
         onConfirmLog={handleConfirmDraft}
       />

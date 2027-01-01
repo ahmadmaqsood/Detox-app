@@ -1,5 +1,5 @@
 import * as Notifications from "expo-notifications";
-import Storage from "expo-sqlite/kv-store";
+import Storage from "@/lib/userScopedStorage";
 import { Alert, Linking, Platform, Share } from "react-native";
 
 import { getFirebaseAuth } from "@/lib/firebase";
@@ -9,7 +9,7 @@ import {
   setSupportContactInFirestore,
   setUrgeReminderPrefInFirestore,
 } from "@/lib/firestoreDatabase";
-import { ensureNotificationHandler, requestNotificationPermissions } from "@/lib/smartNotifications";
+import { rescheduleSmartNotifications } from "@/lib/smartNotifications";
 import type {
   UrgeGentleReminderPref,
   UrgeLog,
@@ -355,40 +355,9 @@ export async function scheduleUrgeGentleReminder(
 
   if (Platform.OS === "web") return;
 
+  // Builds before the shared scheduler tracked this alert by id. Clear that copy.
   await cancelScheduledUrgeReminder();
-  if (!pref.enabled) return;
-
-  try {
-    ensureNotificationHandler();
-    const granted = await requestNotificationPermissions();
-    if (!granted) return;
-
-    if (Platform.OS === "android") {
-      await Notifications.setNotificationChannelAsync("detox-default", {
-        name: "Detox reminders",
-        importance: Notifications.AndroidImportance.HIGH,
-        vibrationPattern: [0, 250, 250, 250],
-        lightColor: "#6EE7B7",
-      });
-    }
-
-    const id = await Notifications.scheduleNotificationAsync({
-      content: {
-        title: "Gentle check-in",
-        body: "Your toughest urge window is coming up soon. Put the phone away early and protect your streak.",
-        sound: true,
-      },
-      trigger: {
-        type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour: pref.hour,
-        minute: pref.minute,
-        channelId: Platform.OS === "android" ? "detox-default" : undefined,
-      },
-    });
-    await Storage.setItem(REMINDER_NOTIF_ID_KEY, id).catch(() => {});
-  } catch (err) {
-    console.warn("scheduleUrgeGentleReminder failed:", err);
-  }
+  await rescheduleSmartNotifications();
 }
 
 // ─── Share Privacy Prefs & Formatting ──────────────────────────

@@ -55,15 +55,14 @@ export default function DeenTasbihScreen() {
   const view = computeTasbihView(tasbih);
 
   const handleIncrement = async () => {
-    const nextVal = tasbih.totalCount >= 100 ? 100 : tasbih.totalCount + 1;
-    const updated = await setTasbihCount(nextVal, today);
+    const updated = await setTasbihCount((count) => count + 1, today);
     setTasbih(updated);
   };
 
   const handleUndo = async () => {
     if (tasbih.totalCount <= 0) return;
     Haptics.selectionAsync().catch(() => {});
-    const updated = await setTasbihCount(tasbih.totalCount - 1, today);
+    const updated = await setTasbihCount((count) => count - 1, today);
     setTasbih(updated);
   };
 

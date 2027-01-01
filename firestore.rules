@@ -1,0 +1,110 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Zero get() calls anywhere in rules — saves ~50% Firestore read billing.
+    // Roles & disabled status live on Firebase Auth custom claims (request.auth.token).
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isActiveOwner(uid) {
+      return isOwner(uid) && request.auth.token.disabled != true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role == 'admin';
+    }
+
+    function isSupport() {
+      return isSignedIn()
+        && (request.auth.token.role == 'support' || request.auth.token.role == 'admin');
+    }
+
+    // ─── 1. User Root Profile (`users/{uid}`) ────────────────
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isSupport();
+      allow list: if isAdmin() && request.query.limit <= 50;
+
+      // Client may create its own profile, but never set password, plan, or server-only status
+      allow create: if isOwner(uid)
+        && !('password' in request.resource.data)
+        && !('plan' in request.resource.data)
+        && (!('status' in request.resource.data) || request.resource.data.status == 'active');
+
+      // Client may update profile/settings/modules/body/coachAccess/live,
+      // but never tamper with password, plan, or self-restore a deleted account
+      allow update: if isActiveOwner(uid)
+        && !('password' in request.resource.data)
+        && request.resource.data.get('plan', null) == resource.data.get('plan', null)
+        && !(resource.data.get('isDeleted', false) == true
+             && request.resource.data.get('isDeleted', false) != true)
+        && !(resource.data.get('isActive', true) == false
+             && request.resource.data.get('isActive', true) != false);
+
+      // ─── 2. Daily doc (`users/{uid}/days/{date}`) — enforce date matches doc ID ──
+      match /days/{date} {
+        allow read: if isActiveOwner(uid);
+        allow write: if isActiveOwner(uid)
+          && (!('date' in request.resource.data) || request.resource.data.date == date);
+      }
+
+      // ─── 3. Monthly rollup (`users/{uid}/months/{month}`) ──
+      match /months/{month} {
+        allow read: if isActiveOwner(uid);
+        allow write: if isActiveOwner(uid)
+          && (!('month' in request.resource.data) || request.resource.data.month == month);
+      }
+
+      // ─── 4. Server-Only (`users/{uid}/server/{coach|usage}`) ──
+      match /server/coach {
+        allow read, delete: if isActiveOwner(uid);
+        allow create, update: if false; // Server (Admin SDK) only
+      }
+
+      match /server/{docId} {
+        allow read: if isActiveOwner(uid);
+        allow write: if false; // Server (Admin SDK) only
+      }
+
+      // ─── 5. All other private user collections (data/{8}, urges, workouts, ramadan, devices, etc.) ──
+      match /{collection}/{document=**} {
+        allow read, write: if isActiveOwner(uid)
+          && collection != 'server'
+          && collection != 'days'
+          && collection != 'months';
+      }
+    }
+
+    // ─── 6. Global App Config (`config/app`) ─────────────────
+    match /config/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // ─── 7. Public 30-Day Share Cards (`shares/{id}`) ────────
+    match /shares/{shareId} {
+      allow read: if true;
+      allow write: if false; // Server only
+    }
+
+    // ─── 8. Feedback Reports (`feedback/{id}`) ───────────────
+    match /feedback/{id} {
+      allow create: if isSignedIn();
+      allow read: if isSupport();
+      allow update, delete: if isAdmin();
+    }
+
+    // ─── 9. Account Reactivation Requests ────────────────────
+    match /reactivation_requests/{uid} {
+      allow create, update: if isOwner(uid);
+      allow read: if isOwner(uid) || isSupport();
+    }
+
+    // Server-only collections (stay completely closed to clients):
+    // `shareOwners/{id}`, `deletions/{uid}`, `purchases/{hash}`, `stats/{date}`, `adminLogs/{id}`
+  }
+}

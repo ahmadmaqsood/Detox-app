@@ -1,10 +1,11 @@
 /**
  * Forgot Password Step 3 · New password ("Make a new password")
- * - Back button + Smiling Avatar
- * - New password input + live "8 characters" & "1 number" pills
- * - Type it again input
- * - White card: "Log out my other phones" toggle (bumps `sessionVersion` on `users/{uid}`)
+ * - Opened with the `oobCode` from a Firebase reset link
+ * - New password input + live "8 characters" & "1 number" pills, typed twice
  * - Bottom sticky Mint CTA ("Save password") → routes to `/(auth)/password-changed`.
+ *
+ * Firebase's own web page handles the link by default. This screen is used when the
+ * Firebase email template's action URL points at the app.
  */
 
 import * as Haptics from "expo-haptics";
@@ -29,25 +30,18 @@ import {
   MintPrimaryButton,
   PasswordRulePills,
 } from "@/components/auth/AuthPrimitives";
-import { SpiritualToggle } from "@/components/spiritual/SpiritualPrimitives";
-import {
-  saveNewPasswordStep,
-  validatePasswordRules,
-} from "@/lib/auth/authService";
-import { SPIRITUAL_CARD_SHADOW } from "@/lib/spiritual/spiritualTheme";
+import { saveNewPassword, validatePasswordRules } from "@/lib/auth/authService";
 
 export default function ResetPasswordScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const params = useLocalSearchParams<{ email?: string; code?: string }>();
+  const params = useLocalSearchParams<{ oobCode?: string }>();
 
-  const email = params.email ? decodeURIComponent(params.email) : "";
-  const code = params.code ? decodeURIComponent(params.code) : "";
+  const resetCode = params.oobCode ?? "";
 
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [logoutOtherPhones, setLogoutOtherPhones] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,6 +52,10 @@ export default function ResetPasswordScreen() {
 
   const onSave = useCallback(async () => {
     setError(null);
+    if (!resetCode) {
+      setError("Open the link in your reset email first, or ask for a new one.");
+      return;
+    }
     if (!pwRules.isValid) {
       setError("Password needs at least 8 characters and 1 number.");
       return;
@@ -69,12 +67,7 @@ export default function ResetPasswordScreen() {
 
     setBusy(true);
     try {
-      const res = await saveNewPasswordStep(
-        email,
-        code,
-        newPassword,
-        logoutOtherPhones,
-      );
+      const res = await saveNewPassword(resetCode, newPassword);
       if (!res.success) {
         setError(res.message);
         void Haptics.notificationAsync(
@@ -92,7 +85,7 @@ export default function ResetPasswordScreen() {
     } finally {
       setBusy(false);
     }
-  }, [code, confirmPassword, email, logoutOtherPhones, newPassword, pwRules.isValid, router]);
+  }, [confirmPassword, newPassword, pwRules.isValid, resetCode, router]);
 
   return (
     <KeyboardAvoidingView
@@ -155,18 +148,9 @@ export default function ResetPasswordScreen() {
             onSubmitEditing={onSave}
           />
 
-          <View style={styles.toggleCard}>
-            <Text style={styles.toggleLabel}>Log out my other phones</Text>
-            <SpiritualToggle
-              value={logoutOtherPhones}
-              onValueChange={(v) => {
-                void Haptics.impactAsync(
-                  Haptics.ImpactFeedbackStyle.Light,
-                ).catch(() => {});
-                setLogoutOtherPhones(v);
-              }}
-            />
-          </View>
+          <Text style={styles.toggleLabel}>
+            Saving logs you out on your other phones.
+          </Text>
 
           {error ? <Text style={styles.errorText}>{error}</Text> : null}
         </View>
@@ -220,17 +204,6 @@ const styles = StyleSheet.create({
   },
   form: {
     gap: 13,
-  },
-  toggleCard: {
-    marginTop: 4,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    paddingVertical: 15,
-    ...SPIRITUAL_CARD_SHADOW,
   },
   toggleLabel: {
     fontSize: 15,

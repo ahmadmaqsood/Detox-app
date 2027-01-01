@@ -12,8 +12,8 @@ import Animated, { FadeIn, SlideInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { scheduleFor } from "@/lib/spiritual/deenDayRules";
 import {
-  computePrayerSchedule,
   getActivePrayerWindow,
 } from "@/lib/spiritual/prayerMath";
 import { PRAYER_MAP } from "@/lib/spiritual/spiritualCatalog";
@@ -54,22 +54,8 @@ export function QuickAddSheet({
         ]);
         if (!cancelled) setModules(appSet.modules);
         const today = todayISO();
-        const sched = computePrayerSchedule({
-          isoDate: today,
-          lat: settings.lat,
-          lng: settings.lng,
-          timezoneOffsetHours: settings.timezoneOffsetHours,
-          methodId: settings.calculationMethod,
-          asrJuristic: settings.asrJuristic,
-        });
-        const tomorrow = computePrayerSchedule({
-          isoDate: addCalendarDays(today, 1),
-          lat: settings.lat,
-          lng: settings.lng,
-          timezoneOffsetHours: settings.timezoneOffsetHours,
-          methodId: settings.calculationMethod,
-          asrJuristic: settings.asrJuristic,
-        });
+        const sched = scheduleFor(settings, today);
+        const tomorrow = scheduleFor(settings, addCalendarDays(today, 1));
         const win = getActivePrayerWindow(sched, tomorrow, new Date());
         if (cancelled) return;
         const target = win.isBetweenSunriseAndDhuhr ? "dhuhr" : win.currentPrayer;
@@ -152,7 +138,7 @@ export function QuickAddSheet({
 
             {modules.diet ? (
               <Pressable
-                onPress={() => go("/(drawer)/diet")}
+                onPress={() => go("/(drawer)/diet?add=1")}
                 style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
               >
                 <View style={[styles.tileIcon, { backgroundColor: SPIRITUAL_COLORS.goldTint }]}>

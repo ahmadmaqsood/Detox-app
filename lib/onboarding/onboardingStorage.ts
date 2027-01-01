@@ -5,11 +5,11 @@
  * 1. Immediately into local `expo-sqlite/kv-store` (`@detox_onboarding_answers_v2`)
  * 2. Directly into Firestore `users/{uid}` under `onboardingProfile` (merged cleanly, non-blocking)
  * 3. Syncs Place (`ModeContext` + `PlacesPrefs`), Muslim mode (`DeenSettings` + `ModulesPrefs`),
- *    Risky-time quiet reminder (`scheduleUrgeGentleReminder`), and creates the 3 starter habits
- *    if the user doesn't have habits yet.
+ *    Risky-time quiet reminder (`scheduleUrgeGentleReminder`). The starter habits themselves are
+ *    created with the account, by `ensureSeeded` in `firestoreDatabase`.
  */
 
-import Storage from "expo-sqlite/kv-store";
+import Storage from "@/lib/userScopedStorage";
 import { doc, setDoc } from "firebase/firestore";
 
 import { getCurrentFirebaseUser, getFirestoreDb } from "@/lib/firebase";
@@ -25,19 +25,11 @@ import { updateDeenSettings } from "@/lib/spiritual/spiritualStorage";
 import { scheduleUrgeGentleReminder } from "@/lib/urgeSupportService";
 import type { Mode } from "@/lib/types";
 import { buildFirstDayPlan } from "./planBuilder";
+import { ANSWERS_KEY, getSavedOnboardingAnswers } from "./savedAnswers";
+import { starterHabitAppearance } from "./starterHabits";
 import type { OnboardingAnswers } from "./types";
 
-const ANSWERS_KEY = "@detox_onboarding_answers_v2";
-
-export async function getSavedOnboardingAnswers(): Promise<OnboardingAnswers | null> {
-  try {
-    const raw = await Storage.getItem(ANSWERS_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as OnboardingAnswers;
-  } catch {
-    return null;
-  }
-}
+export { getSavedOnboardingAnswers };
 
 /**
  * Syncs locally saved onboarding answers to Firestore `users/{uid}` once user is authenticated.
@@ -52,15 +44,20 @@ export async function syncOnboardingAnswersToFirestore(): Promise<void> {
   if (!answers) return;
 
   const plan = buildFirstDayPlan(answers);
-  const mappedMode: Mode =
-    answers.primaryPlace === "office" ? "hostel" : answers.primaryPlace;
 
   try {
     const userRef = doc(db, "users", user.uid);
     void setDoc(
       userRef,
       {
+        v: 1,
         onboardingCompleted: true,
+        onboarding: {
+          goals: answers.goals,
+          work: answers.dailyRole,
+          hardTime: answers.hardTime,
+          checkInAt: `${String(plan.quietReminderHour).padStart(2, "0")}:${String(plan.quietReminderMinute).padStart(2, "0")}`,
+        },
         onboardingProfile: {
           goals: answers.goals,
           dailyRole: answers.dailyRole,
@@ -77,28 +74,6 @@ export async function syncOnboardingAnswersToFirestore(): Promise<void> {
       },
       { merge: true },
     ).catch(() => {});
-
-    // Seed the 3 starter habits on first login if the user has 0 habits yet
-    const existingHabits = await getAllHabits().catch(() => []);
-    if (existingHabits.length === 0) {
-      for (const h of plan.habits) {
-        const iconJson = JSON.stringify({
-          ios: "checkmark.circle.fill",
-          android: h.icon,
-          web: h.icon,
-          library: "Ionicons",
-        });
-        await addHabit({
-          name: h.name,
-          icon: iconJson,
-          color: h.lifeArea === "spiritual" ? "#0B8F66" : "#4F3FF0",
-          mode: mappedMode,
-          lifeArea: h.lifeArea,
-          targetPerDay: h.targetPerDay,
-          timeSlot: h.timeSlot,
-        }).catch(() => {});
-      }
-    }
   } catch {
     // offline safe
   }
@@ -106,7 +81,7 @@ export async function syncOnboardingAnswersToFirestore(): Promise<void> {
 
 /**
  * Persists all 5 onboarding answers, applies Place/Deen/Reminder settings,
- * seeds the 3 tailored starter habits if user has none yet, and marks onboarding complete.
+ * adds the starter habits if a signed-in user has none, and marks onboarding complete.
  */
 export async function saveOnboardingPlanAndFinish(
   answers: OnboardingAnswers,
@@ -119,15 +94,14 @@ export async function saveOnboardingPlanAndFinish(
   await setLocalOnboardingComplete();
 
   // 2. Apply Places, Mode, Deen Muslim mode, and Risky-Time quiet reminder
-  const mappedMode: Mode =
-    answers.primaryPlace === "office" ? "hostel" : answers.primaryPlace;
+  const place: Mode = answers.primaryPlace;
 
   await Promise.all([
-    updatePlacesPrefs({ activePlaceId: mappedMode }).catch(() => {}),
-    setMode ? setMode(mappedMode).catch(() => {}) : Promise.resolve(),
+    updatePlacesPrefs({ activePlaceId: place }).catch(() => {}),
+    setMode ? setMode(place).catch(() => {}) : Promise.resolve(),
     updateDeenSettings({
       muslimModeEnabled: answers.muslimMode,
-      travelModeEnabled: mappedMode === "travel",
+      travelModeEnabled: place === "travel",
     }).catch(() => {}),
     updateModulesPrefs({ deen: answers.muslimMode }).catch(() => {}),
     scheduleUrgeGentleReminder({
@@ -137,26 +111,20 @@ export async function saveOnboardingPlanAndFinish(
     }).catch(() => {}),
   ]);
 
-  // 3. If user is already signed in, sync immediately to Firestore `users/{uid}` + create starter habits
+  // 3. If user is already signed in, sync immediately to Firestore `users/{uid}`
   const user = getCurrentFirebaseUser();
   if (user) {
     await setOnboardingComplete().catch(() => {});
     await syncOnboardingAnswersToFirestore();
 
-    const existingHabits = await getAllHabits().catch(() => []);
-    if (existingHabits.length === 0) {
+    // A new account gets its habits from `ensureSeeded`. This covers an account with none left.
+    const existingHabits = await getAllHabits().catch(() => null);
+    if (existingHabits?.length === 0) {
       for (const h of plan.habits) {
-        const iconJson = JSON.stringify({
-          ios: "checkmark.circle.fill",
-          android: h.icon,
-          web: h.icon,
-          library: "Ionicons",
-        });
         await addHabit({
           name: h.name,
-          icon: iconJson,
-          color: h.lifeArea === "spiritual" ? "#0B8F66" : "#4F3FF0",
-          mode: mappedMode,
+          ...starterHabitAppearance(h),
+          mode: place,
           lifeArea: h.lifeArea,
           targetPerDay: h.targetPerDay,
           timeSlot: h.timeSlot,

@@ -3,7 +3,7 @@
  * - Back button + Smiling Avatar
  * - First name, Email, Password with live "8 characters" & "1 number" rule pills
  * - Creates Firebase Auth user, sends email verification link, writes users/{uid},
- *   syncs onboarding profile + 3 starter habits, and opens "You're in" celebration screen.
+ *   syncs onboarding profile + starter habits, and opens "You're in" celebration screen.
  */
 
 import * as Haptics from "expo-haptics";
@@ -36,6 +36,8 @@ import {
   performGoogleSignIn,
   validatePasswordRules,
 } from "@/lib/auth/authService";
+import { showDeactivatedAccountAlert } from "@/lib/emailService";
+import { holdAuthUpdates } from "@/lib/firebase";
 import { SPIRITUAL_CARD_SHADOW } from "@/lib/spiritual/spiritualTheme";
 
 export default function SignupScreen() {
@@ -68,16 +70,19 @@ export default function SignupScreen() {
 
     setBusy(true);
     try {
-      const res = await performEmailSignup(firstName, email, password);
-      void Haptics.notificationAsync(
-        Haptics.NotificationFeedbackType.Success,
-      ).catch(() => {});
-      router.replace({
-        pathname: "/(auth)/account-created" as any,
-        params: {
-          email: res.email,
-          verificationSent: res.verificationSent ? "1" : "0",
-        },
+      // Leave this screen before the app sees the new user, or it would open Today first
+      await holdAuthUpdates(async () => {
+        const res = await performEmailSignup(firstName, email, password);
+        void Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success,
+        ).catch(() => {});
+        router.replace({
+          pathname: "/(auth)/account-created" as any,
+          params: {
+            email: res.email,
+            verificationSent: res.verificationSent ? "1" : "0",
+          },
+        });
       });
     } catch (e) {
       setError(mapSignupError(e));
@@ -93,13 +98,21 @@ export default function SignupScreen() {
     setError(null);
     setBusy(true);
     try {
-      const res = await performGoogleSignIn();
-      if (res.status === "ok") {
-        router.replace({
-          pathname: "/(auth)/account-created" as any,
-          params: { email: res.email ?? "", verificationSent: "0" },
+      const res = await holdAuthUpdates(async () => {
+        const result = await performGoogleSignIn();
+        if (result.status === "ok") {
+          // Google has already verified the address, so there is no email to mention
+          router.replace("/(auth)/account-created" as any);
+        }
+        return result;
+      });
+      if (res.status === "deactivated") {
+        showDeactivatedAccountAlert({
+          email: res.email ?? "",
+          firstName: res.firstName,
+          uid: res.uid,
         });
-      } else {
+      } else if (res.status === "needs_native_setup") {
         Alert.alert(
           "Google Sign-In",
           "Google OAuth requires a native dev build with your Google client IDs. Create your account with email & password right now.",
@@ -130,7 +143,13 @@ export default function SignupScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.topRow}>
-          <AuthBackButton onPress={() => router.back()} />
+          <AuthBackButton
+            onPress={() =>
+              router.canGoBack()
+                ? router.back()
+                : router.replace("/(auth)/login" as any)
+            }
+          />
         </View>
 
         <View style={styles.hero}>

@@ -144,6 +144,21 @@ export interface MealRecord {
   updatedAt: string;
 }
 
+/** One day of eating next to that day's targets. Kept long after the meals themselves. */
+export interface DietDay {
+  localDate: string; // YYYY-MM-DD
+  meals: number;
+  kcal: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  targetKcal: number;
+  targetProteinG: number;
+  targetCarbsG: number;
+  targetFatG: number;
+  updatedAt: string;
+}
+
 export interface MealParseItemDraft {
   id: string;
   nameEn: string;
@@ -182,6 +197,8 @@ export interface StepDay {
   steps: number;
   hourly: number[]; // length 24
   source: "sensor" | "manual";
+  /** The part of `hourly` that the phone counted; the rest was typed in. */
+  sensorHourly?: number[];
   updatedAt: string;
 }
 
@@ -328,7 +345,9 @@ export interface DayTimelineItem {
   id: string;
   hour: number;
   minute: number;
-  type: "meal" | "water" | "steps" | "workout" | "sleep";
+  type: "meal" | "water" | "steps" | "workout" | "sleep" | "weight";
+  /** The saved record behind it, when it can be removed. */
+  recordId?: string;
   title: string;
   subtitle: string;
   metricLabel: string;

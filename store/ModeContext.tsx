@@ -1,11 +1,14 @@
-import { subscribeAuth } from '@/lib/firebase';
+import { getCurrentFirebaseUser, subscribeAuth } from '@/lib/firebase';
 import { getMode, setMode as persistMode } from '@/lib/firestoreDatabase';
+import { autoSwitchPlace } from '@/lib/placeAutoSwitch';
 import type { Mode } from '@/lib/types';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { AppState } from 'react-native';
 
 export const STANDARD_MODES: { label: string; value: Mode; icon: string }[] = [
   { label: 'Hostel', value: 'hostel', icon: 'business-outline' },
   { label: 'Home', value: 'home', icon: 'home-outline' },
+  { label: 'Office', value: 'office', icon: 'briefcase-outline' },
   { label: 'Travel', value: 'travel', icon: 'airplane-outline' },
 ];
 
@@ -49,6 +52,22 @@ export function ModeProvider({ children }: { children: ReactNode }) {
       /* not signed in */
     }
   }, []);
+
+  // "Switch by itself" (Places): check on launch and whenever the app is opened again.
+  useEffect(() => {
+    if (!ready) return;
+    const check = () => {
+      if (!getCurrentFirebaseUser()) return;
+      void autoSwitchPlace()
+        .then((next) => (next ? setMode(next) : undefined))
+        .catch(() => { });
+    };
+    check();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') check();
+    });
+    return () => sub.remove();
+  }, [ready, setMode]);
 
   return (
     <ModeContext.Provider value={{ mode, setMode, ready }}>

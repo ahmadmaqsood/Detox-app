@@ -52,8 +52,12 @@ export default function SettingsDeleteAccountScreen() {
     try {
       const user = getCurrentFirebaseUser();
       if (user) {
-        // Soft-delete flag ONLY — preserves backend records without permanent deletion
-        await softDeleteUserAccount(user.uid);
+        // Prefer server-side requestDelete (revokes other phones + 30-day purge); fallback to soft-delete flag
+        const { serverRequestAccountDelete } = await import("@/lib/serverFunctions");
+        const handledByServer = await serverRequestAccountDelete(false);
+        if (!handledByServer) {
+          await softDeleteUserAccount(user.uid);
+        }
       }
       await signOutUser();
       router.replace("/login" as any);
@@ -83,21 +87,21 @@ export default function SettingsDeleteAccountScreen() {
         showsVerticalScrollIndicator={false}
       >
         <Text style={styles.bigHeadline}>
-          This erases your account and everything in it.
+          This deactivates your account and logs you out.
         </Text>
 
         {/* Consequences Card */}
         <SpiritualCard style={styles.listCard}>
           <View style={styles.row}>
             <IconTile
-              icon="close"
+              icon="lock-closed-outline"
               bg={SPIRITUAL_COLORS.coralTint}
               color={SPIRITUAL_COLORS.coral}
             />
             <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Gone for good</Text>
+              <Text style={styles.rowTitle}>You can't log in any more</Text>
               <Text style={styles.rowSub}>
-                Habits, badges, urges, prayers, meals
+                Your habits, badges and logs are closed to you
               </Text>
             </View>
           </View>
@@ -106,14 +110,14 @@ export default function SettingsDeleteAccountScreen() {
 
           <View style={styles.row}>
             <IconTile
-              icon="time-outline"
+              icon="mail-outline"
               bg={SPIRITUAL_COLORS.goldTint}
               color={SPIRITUAL_COLORS.goldIcon}
             />
             <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>30 days to change your mind</Text>
+              <Text style={styles.rowTitle}>If you change your mind</Text>
               <Text style={styles.rowSub}>
-                Log in again and it all comes back
+                Your data is kept. Email us to activate it again
               </Text>
             </View>
           </View>

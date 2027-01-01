@@ -9,14 +9,13 @@
  *   and syncs Deen module toggle with `updateDeenSettings({ muslimModeEnabled })`.
  */
 
-import Storage from "expo-sqlite/kv-store";
+import Storage, { UserAsyncStorage } from "@/lib/userScopedStorage";
 import { doc, setDoc } from "firebase/firestore";
 
 import { getCurrentFirebaseUser, getFirestoreDb } from "@/lib/firebase";
+import { resetCloudProgress } from "@/lib/firestoreDatabase";
 import { setNotificationsEnabled } from "@/lib/notificationPrefs";
-import { rescheduleSmartNotifications } from "@/lib/smartNotifications";
 import { updateDeenSettings } from "@/lib/spiritual/spiritualStorage";
-import { scheduleUrgeGentleReminder } from "@/lib/urgeSupportService";
 import type {
   AppSettingsState,
   ModulesPrefs,
@@ -80,9 +79,55 @@ function syncSettingsDocBackground(state: AppSettingsState): void {
   try {
     const ref = doc(db, "users", user.uid, "settings_v2", "app");
     void setDoc(ref, JSON.parse(JSON.stringify(state)), { merge: true }).catch(() => {});
+    // Mirror canonical `modules`, `settings`, and `coachAccess` onto root `users/{uid}` (0 extra reads for Settings/Privacy)
+    void import("@/lib/schema/canonicalSync")
+      .then((m) =>
+        m.syncCanonicalUserDoc({
+          modules: {
+            deen: state.modules.deen,
+            diet: state.modules.diet,
+            fitness: state.modules.fitness,
+            focus: state.modules.focus,
+            challenges: state.modules.challenges,
+            coach: state.modules.coach,
+          },
+          settings: {
+            theme: "auto",
+            quietFrom: state.notifications.quietStart,
+            quietTo: state.notifications.quietEnd,
+            discreet: state.privacy.discreetNotifications,
+            notificationsEnabled: state.notifications.allowNotifications,
+          },
+          coachAccess: {
+            habits: state.privacy.coachReadHabits,
+            urges: state.privacy.coachReadUrges,
+            prayers: state.privacy.coachReadPrayers,
+            food: state.privacy.coachReadMeals,
+          },
+        }),
+      )
+      .catch(() => {});
   } catch {
     // offline safe
   }
+}
+
+// Loaded on demand: the notification modules read these settings, so a normal import would loop.
+function rescheduleInBackground(): void {
+  void import("@/lib/smartNotifications")
+    .then((m) => m.rescheduleSmartNotifications())
+    .catch(() => {});
+}
+
+type SettingsListener = (settings: AppSettingsState) => void;
+const settingsListeners = new Set<SettingsListener>();
+
+/** Runs on every saved change, so switches take effect without reopening a screen. */
+export function onAppSettingsChange(listener: SettingsListener): () => void {
+  settingsListeners.add(listener);
+  return () => {
+    settingsListeners.delete(listener);
+  };
 }
 
 export async function getAppSettings(): Promise<AppSettingsState> {
@@ -119,6 +164,7 @@ export async function updateAppSettings(
   };
   await Storage.setItem(SETTINGS_KEY, JSON.stringify(next)).catch(() => {});
   syncSettingsDocBackground(next);
+  settingsListeners.forEach((listener) => listener(next));
   return next;
 }
 
@@ -132,7 +178,7 @@ export async function updateModulesPrefs(
   if (patch.deen !== undefined) {
     await updateDeenSettings({ muslimModeEnabled: patch.deen }).catch(() => {});
   }
-  void rescheduleSmartNotifications().catch(() => {});
+  rescheduleInBackground();
   return next;
 }
 
@@ -147,13 +193,19 @@ export async function updateNotificationPrefs(
     await setNotificationsEnabled(patch.allowNotifications).catch(() => {});
   }
   if (patch.beforeRiskyTime !== undefined) {
+    // Keep the time chosen in onboarding or Urge Mode; only the switch changes here.
+    const { getUrgeReminderPref, scheduleUrgeGentleReminder } = await import(
+      "@/lib/urgeSupportService"
+    );
+    const saved = await getUrgeReminderPref();
+    const [hour, minute] = merged.riskyTime.split(":").map(Number);
     await scheduleUrgeGentleReminder({
+      hour: saved?.hour ?? hour,
+      minute: saved?.minute ?? minute,
       enabled: patch.beforeRiskyTime,
-      hour: 0,
-      minute: 45,
     }).catch(() => {});
   }
-  void rescheduleSmartNotifications().catch(() => {});
+  rescheduleInBackground();
   return next;
 }
 
@@ -194,17 +246,22 @@ export function formatEnabledModulesSummary(m: ModulesPrefs): string {
 }
 
 /**
- * Executes a local & Firestore-safe "Start over" reset based on scope:
- * - "streaks": resets current daily counters/streaks while keeping history & badges.
- * - "history": clears local daily ticks/logs while keeping habits & profile.
- * - "everything": clears local module data so user starts fresh while keeping their account.
+ * "Start over" reset, in Firestore first and then on this phone:
+ * - "streaks": counts go to 0; history & badges stay.
+ * - "history": erases daily ticks/logs; habits & profile stay.
+ * - "everything": back to the first day; the account and profile stay.
+ *
+ * Throws when Firestore can't be reached, before anything on the phone is cleared.
  */
 export async function performStartOverReset(scope: StartOverScope): Promise<void> {
+  await resetCloudProgress(scope);
+
   const streakKeys = ["@detox_deen_tasbih_v2"];
   const historyKeys = [
     "@detox_deen_prayers_map_v2",
     "@detox_deen_adhkar_map_v2",
     "@detox_hp_meals_v1",
+    "@detox_hp_diet_days_v1",
     "@detox_hp_water_logs_v1",
     "@detox_hp_step_days_v1",
     "@detox_hp_workouts_v1",
@@ -225,6 +282,8 @@ export async function performStartOverReset(scope: StartOverScope): Promise<void
     "@detox_hp_coach_reports_v1",
     "@detox_hp_coach_actions_v1",
     "@detox_habits_paused_meta_v2",
+    // Already used for the fresh habits; the account keeps its own copy
+    "@detox_onboarding_answers_v2",
   ];
 
   const toClear =
@@ -234,7 +293,21 @@ export async function performStartOverReset(scope: StartOverScope): Promise<void
         ? [...streakKeys, ...historyKeys]
         : everythingKeys;
 
-  await Promise.all(toClear.map((k) => Storage.removeItem(k).catch(() => {})));
+  if (scope !== "streaks") {
+    const stepKeys = (await UserAsyncStorage.getAllKeys()).filter((k) =>
+      k.startsWith("detox_steps_daily_"),
+    );
+    await Promise.all(stepKeys.map((k) => UserAsyncStorage.removeItem(k)));
+  }
+  if (scope === "everything") {
+    const chatKeys = (await Storage.getAllKeys()).filter((k) =>
+      k.startsWith("@detox_coach_chat_v1_"),
+    );
+    toClear.push(...chatKeys);
+  }
+  await Promise.all(toClear.map((k) => Storage.removeItem(k)));
+
+  rescheduleInBackground();
 
   // Mirror reset marker on Firestore user doc (soft audit timestamp, never deletes account!)
   const user = getCurrentFirebaseUser();

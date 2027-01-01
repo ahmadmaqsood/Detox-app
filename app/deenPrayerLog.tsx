@@ -24,17 +24,20 @@ import {
   SpiritualScreenHeader,
   SpiritualToggle,
 } from "@/components/spiritual/SpiritualPrimitives";
-import { todayISO } from "@/lib/dateUtils";
-import { computePrayerSchedule } from "@/lib/spiritual/prayerMath";
+import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { scheduleFor } from "@/lib/spiritual/deenDayRules";
+import { getActivePrayerWindow, prayerDayIso } from "@/lib/spiritual/prayerMath";
 import {
   computeTotalRakat,
   countQazaBacklog,
 } from "@/lib/spiritual/spiritualCalculations";
 import { PRAYER_MAP, PRAYERS_META } from "@/lib/spiritual/spiritualCatalog";
+import { rebuildSpiritualNotifications } from "@/lib/spiritual/spiritualNotifications";
 import {
   getDailyPrayerRecord,
   getDeenSettings,
   getRecentPrayerRecords,
+  makeUpOldestPrayer,
   savePrayerLogEntry,
   updateDeenSettings,
 } from "@/lib/spiritual/spiritualStorage";
@@ -78,6 +81,9 @@ const STATUS_OPTIONS: Array<{
   },
 ];
 
+/** Missed prayers stay on the make-up list however old they are. */
+const ALL_DAYS = 36500;
+
 function isValidPrayer(val: unknown): val is PrayerName {
   return (
     val === "fajr" ||
@@ -91,12 +97,10 @@ function isValidPrayer(val: unknown): val is PrayerName {
 export default function DeenPrayerLogScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ prayer?: string }>();
-  const initialPrayer: PrayerName = isValidPrayer(params.prayer)
-    ? params.prayer
-    : "asr";
-
-  const [selectedPrayer, setSelectedPrayer] = useState<PrayerName>(initialPrayer);
+  const params = useLocalSearchParams<{ prayer?: string; day?: string }>();
+  const [selectedPrayer, setSelectedPrayer] = useState<PrayerName>(
+    isValidPrayer(params.prayer) ? params.prayer : "asr",
+  );
   const [settings, setSettings] = useState<DeenSettings | null>(null);
   const [todayRec, setTodayRec] = useState<DailyPrayerRecord | null>(null);
   const [recentRecords, setRecentRecords] = useState<DailyPrayerRecord[]>([]);
@@ -106,26 +110,36 @@ export default function DeenPrayerLogScreen() {
   const [isTravelling, setIsTravelling] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const today = todayISO();
+  // The day being logged. Until Fajr that is still yesterday, so a late Isha lands on its own day.
+  const [day, setDay] = useState(() => todayISO());
 
   const load = useCallback(async () => {
-    const [s, rec, recent] = await Promise.all([
-      getDeenSettings(),
-      getDailyPrayerRecord(today),
-      getRecentPrayerRecords(90, today),
+    const s = await getDeenSettings();
+    const now = new Date();
+    const calendarDay = todayISO();
+    const sched = scheduleFor(s, calendarDay);
+    const openDay = prayerDayIso(sched, now);
+    const logDay = params.day && params.day <= openDay ? params.day : openDay;
+    const [rec, recent] = await Promise.all([
+      getDailyPrayerRecord(logDay),
+      getRecentPrayerRecords(ALL_DAYS, calendarDay),
     ]);
+    const open = isValidPrayer(params.prayer)
+      ? params.prayer
+      : getActivePrayerWindow(sched, scheduleFor(s, addCalendarDays(calendarDay, 1)), now)
+          .currentPrayer;
     setSettings(s);
+    setDay(logDay);
     setTodayRec(rec);
     setRecentRecords(recent);
-    setIsTravelling(s.travelModeEnabled);
-
-    const existing = rec.prayers[initialPrayer];
+    setSelectedPrayer(open);
+    const existing = rec.prayers[open];
     if (existing) {
       setStatus(existing.status);
       setSunnahBefore(existing.sunnahBefore);
-      setIsTravelling(existing.isQasr || s.travelModeEnabled);
     }
-  }, [today, initialPrayer]);
+    setIsTravelling(Boolean(existing?.isQasr) || s.travelModeEnabled);
+  }, [params.prayer, params.day]);
 
   useEffect(() => {
     void load();
@@ -144,17 +158,10 @@ export default function DeenPrayerLogScreen() {
     }
   };
 
-  const schedule = useMemo(() => {
-    if (!settings) return null;
-    return computePrayerSchedule({
-      isoDate: today,
-      lat: settings.lat,
-      lng: settings.lng,
-      timezoneOffsetHours: settings.timezoneOffsetHours,
-      methodId: settings.calculationMethod,
-      asrJuristic: settings.asrJuristic,
-    });
-  }, [settings, today]);
+  const schedule = useMemo(
+    () => (settings ? scheduleFor(settings, day) : null),
+    [settings, day],
+  );
 
   if (!settings || !schedule || !todayRec) {
     return <SpiritualLoadingView label="Loading prayer log..." />;
@@ -177,11 +184,26 @@ export default function DeenPrayerLogScreen() {
       (status !== "missed" && wasAlreadyMissed ? 1 : 0),
   );
 
+  // A traveller may join Asr with Dhuhr, and Isha with Maghrib
+  const canBeJoined = isTravelling && (selectedPrayer === "asr" || selectedPrayer === "isha");
+  const notYet = !canBeJoined && schedule.times[selectedPrayer].getTime() > Date.now();
+
+  const handleMadeUp = async () => {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    const done = await makeUpOldestPrayer();
+    if (!done) return;
+    setRecentRecords(await getRecentPrayerRecords(ALL_DAYS, todayISO()));
+    if (done.date === day) {
+      setTodayRec(await getDailyPrayerRecord(day));
+      if (done.prayer === selectedPrayer) setStatus("qaza");
+    }
+  };
+
   const onSave = async () => {
-    if (saving) return;
+    if (saving || notYet) return;
     setSaving(true);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    await savePrayerLogEntry(today, {
+    await savePrayerLogEntry(day, {
       prayer: selectedPrayer,
       status,
       sunnahBefore,
@@ -193,6 +215,7 @@ export default function DeenPrayerLogScreen() {
     if (isTravelling !== settings.travelModeEnabled) {
       await updateDeenSettings({ travelModeEnabled: isTravelling });
     }
+    void rebuildSpiritualNotifications();
     setSaving(false);
     router.back();
   };
@@ -358,6 +381,13 @@ export default function DeenPrayerLogScreen() {
                 : `You have ${projectedBacklog} prayer${projectedBacklog === 1 ? "" : "s"} to make up. One after each Isha clears ${projectedBacklog === 1 ? "it in 1 day" : `them in ${projectedBacklog} days`}.`}
           </Text>
         </View>
+        {existingBacklog > 0 ? (
+          <SpiritualButton
+            label="I made one up"
+            variant="softViolet"
+            onPress={() => void handleMadeUp()}
+          />
+        ) : null}
       </ScrollView>
 
       {/* Sticky Bottom Save Button */}
@@ -368,10 +398,16 @@ export default function DeenPrayerLogScreen() {
         ]}
       >
         <SpiritualButton
-          label={saving ? "Saving..." : `Save ${meta.label}`}
+          label={
+            saving
+              ? "Saving..."
+              : notYet
+                ? `${meta.label} starts at ${schedule.formatted[selectedPrayer]}`
+                : `Save ${meta.label}`
+          }
           variant="violet"
           onPress={() => void onSave()}
-          disabled={saving}
+          disabled={saving || notYet}
         />
       </View>
     </View>

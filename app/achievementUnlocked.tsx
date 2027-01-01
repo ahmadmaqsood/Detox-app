@@ -1,3 +1,4 @@
+import { isSharingAllowed } from "@/lib/sharing";
 import * as Haptics from "expo-haptics";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
@@ -29,6 +30,7 @@ import {
 import { getBadgeAsset } from "@/components/achievements/badgeAssets";
 import type { AchievementDefV2 } from "@/lib/firestoreAchievements";
 import { getAchievementDefinitions } from "@/lib/firestoreDatabase";
+import { getDeenSettings } from "@/lib/spiritual/spiritualStorage";
 import { radius, spacing } from "@/theme/spacing";
 
 // Decorative confetti pieces matching the celebration artwork
@@ -152,9 +154,15 @@ export default function AchievementUnlockedScreen() {
   const handleShare = async () => {
     if (!achievement || !meta) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (!(await isSharingAllowed())) return;
+    const hideWorship =
+      getAchievementCategory(achievement.id) === "spiritual" &&
+      (await getDeenSettings()).keepWorshipPrivate;
     try {
       await Share.share({
-        message: `I just unlocked "${achievement.title}" (${achievement.description}) and earned +${meta.xp} XP on Detox App!`,
+        message: hideWorship
+          ? `I just unlocked a new badge and earned +${meta.xp} XP on Detox App!`
+          : `I just unlocked "${achievement.title}" (${achievement.description}) and earned +${meta.xp} XP on Detox App!`,
       });
     } catch {
       // user cancelled

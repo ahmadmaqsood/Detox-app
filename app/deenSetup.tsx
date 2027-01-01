@@ -22,24 +22,28 @@ import {
   SpiritualSegmentedControl,
   SpiritualToggle,
 } from "@/components/spiritual/SpiritualPrimitives";
-import { CityPickerModal } from "@/components/spiritual/modals/CityPickerModal";
+import { FastingSirenCard } from "@/components/spiritual/FastingSirenCard";
 import { todayISO } from "@/lib/dateUtils";
+import { deenPlaceLabel } from "@/lib/spiritual/deenLocation";
+import { scheduleFor } from "@/lib/spiritual/deenDayRules";
 import {
-  computePrayerSchedule,
+  computeRamadanTiming,
+  formatDayMonth,
   gregorianToHijri,
 } from "@/lib/spiritual/prayerMath";
-import {
-  findCityById,
-  findMethodById,
-} from "@/lib/spiritual/spiritualCatalog";
+import { findMethodById } from "@/lib/spiritual/spiritualCatalog";
+import { rescheduleSmartNotifications } from "@/lib/smartNotifications";
 import { rebuildSpiritualNotifications } from "@/lib/spiritual/spiritualNotifications";
 import {
   getDeenSettings,
-  selectDeenCity,
+  getRamadanState,
+  setExcusedDays,
   updateDeenSettings,
+  updateRamadanState,
 } from "@/lib/spiritual/spiritualStorage";
+import { updateModulesPrefs } from "@/lib/settings/settingsStorage";
 import { SPIRITUAL_COLORS } from "@/lib/spiritual/spiritualTheme";
-import type { AsrJuristic, DeenSettings } from "@/lib/spiritual/types";
+import type { AsrJuristic, DeenSettings, RamadanState } from "@/lib/spiritual/types";
 
 const OFFSET_CYCLE = [0, 1, 2, -2, -1];
 
@@ -47,13 +51,14 @@ export default function DeenSetupScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [settings, setSettings] = useState<DeenSettings | null>(null);
-  const [pickerMode, setPickerMode] = useState<"city" | "method" | null>(null);
+  const [ramadan, setRamadan] = useState<RamadanState | null>(null);
 
   const today = todayISO();
 
   const load = useCallback(async () => {
-    const s = await getDeenSettings();
+    const [s, r] = await Promise.all([getDeenSettings(), getRamadanState()]);
     setSettings(s);
+    setRamadan(r);
   }, []);
 
   useFocusEffect(
@@ -64,33 +69,18 @@ export default function DeenSetupScreen() {
 
   const asrPreview = useMemo(() => {
     if (!settings) return { hanafi: "--:--", standard: "--:--" };
-    const hanafiSched = computePrayerSchedule({
-      isoDate: today,
-      lat: settings.lat,
-      lng: settings.lng,
-      timezoneOffsetHours: settings.timezoneOffsetHours,
-      methodId: settings.calculationMethod,
-      asrJuristic: "hanafi",
-    });
-    const stdSched = computePrayerSchedule({
-      isoDate: today,
-      lat: settings.lat,
-      lng: settings.lng,
-      timezoneOffsetHours: settings.timezoneOffsetHours,
-      methodId: settings.calculationMethod,
-      asrJuristic: "standard",
-    });
+    const hanafiSched = scheduleFor({ ...settings, asrJuristic: "hanafi" }, today);
+    const stdSched = scheduleFor({ ...settings, asrJuristic: "standard" }, today);
     return {
       hanafi: hanafiSched.formattedShort.asr,
       standard: stdSched.formattedShort.asr,
     };
   }, [settings, today]);
 
-  if (!settings) {
+  if (!settings || !ramadan) {
     return <SpiritualLoadingView label="Loading Deen settings..." />;
   }
 
-  const city = findCityById(settings.cityId);
   const method = findMethodById(settings.calculationMethod);
   const hijri = gregorianToHijri(today, settings.hijriOffsetDays);
 
@@ -98,6 +88,33 @@ export default function DeenSetupScreen() {
     const next = await updateDeenSettings(patch);
     setSettings(next);
     void rebuildSpiritualNotifications();
+  };
+
+  const setExcused = async (on: boolean) => {
+    setSettings(await setExcusedDays(on));
+    void rebuildSpiritualNotifications();
+  };
+
+  const ramadanTiming = computeRamadanTiming(
+    today,
+    settings.hijriOffsetDays,
+    ramadan.startDateIso ?? settings.ramadanStartIso,
+  );
+  const ramadanOn = settings.ramadanModeEnabled || ramadan.moonConfirmed;
+
+  const setRamadanMode = async (on: boolean) => {
+    // In Ramadan: keep the calendar's day number. Before it: just be ready, never make today day 1
+    const inRamadan = on && ramadanTiming.isCurrentlyRamadan;
+    const start = inRamadan ? ramadanTiming.expectedStartIso : null;
+    setRamadan(
+      await updateRamadanState({ moonConfirmed: inRamadan, startDateIso: start, finished: false }),
+    );
+    await patchAndSync({ ramadanModeEnabled: on, ramadanStartIso: start });
+  };
+
+  const setMuslimMode = async (on: boolean) => {
+    setSettings({ ...settings, muslimModeEnabled: on });
+    await updateModulesPrefs({ deen: on }); // also shows or hides Deen in the menu
   };
 
   const cycleHijriOffset = () => {
@@ -129,11 +146,11 @@ export default function DeenSetupScreen() {
         <SpiritualCard style={styles.rowCard}>
           <View style={{ flex: 1 }}>
             <Text style={styles.rowTitle}>Muslim mode</Text>
-            <Text style={styles.rowSub}>Adds Deen to your home and tab bar</Text>
+            <Text style={styles.rowSub}>Shows Deen in the menu and in quick add</Text>
           </View>
           <SpiritualToggle
             value={settings.muslimModeEnabled}
-            onValueChange={(val) => void patchAndSync({ muslimModeEnabled: val })}
+            onValueChange={(val) => void setMuslimMode(val)}
             accessibilityLabel="Muslim mode"
           />
         </SpiritualCard>
@@ -144,14 +161,14 @@ export default function DeenSetupScreen() {
           <Pressable
             onPress={() => {
               Haptics.selectionAsync().catch(() => {});
-              setPickerMode("city");
+              router.push("/deenCity" as any);
             }}
             style={styles.groupRow}
           >
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>City</Text>
               <Text style={styles.rowSub}>
-                {settings.customCityName ?? city.name}, {city.country}
+                {deenPlaceLabel(settings)}
               </Text>
             </View>
             <Ionicons
@@ -166,7 +183,7 @@ export default function DeenSetupScreen() {
           <Pressable
             onPress={() => {
               Haptics.selectionAsync().catch(() => {});
-              setPickerMode("method");
+              router.push("/deenCalc" as any);
             }}
             style={styles.groupRow}
           >
@@ -201,15 +218,13 @@ export default function DeenSetupScreen() {
         <SpiritualCard style={styles.groupCard}>
           <View style={styles.groupRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Adhan</Text>
-              <Text style={styles.rowSub}>
-                Full adhan at Fajr, soft tone for the rest
-              </Text>
+              <Text style={styles.rowTitle}>Prayer time alerts</Text>
+              <Text style={styles.rowSub}>A notification when each prayer begins</Text>
             </View>
             <SpiritualToggle
               value={settings.adhanEnabled}
               onValueChange={(val) => void patchAndSync({ adhanEnabled: val })}
-              accessibilityLabel="Adhan alerts"
+              accessibilityLabel="Prayer time alerts"
             />
           </View>
 
@@ -235,18 +250,28 @@ export default function DeenSetupScreen() {
 
           <View style={styles.groupRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Quiet the phone</Text>
+              <Text style={styles.rowTitle}>Quiet at prayer</Text>
               <Text style={styles.rowSub}>
-                Silences apps for {settings.quietPhoneMinutes || 10} minutes at prayer
+                This app's other reminders wait {settings.quietPhoneMinutes || 10} minutes at prayer
               </Text>
             </View>
             <SpiritualToggle
               value={settings.quietPhoneEnabled}
-              onValueChange={(val) => void patchAndSync({ quietPhoneEnabled: val })}
-              accessibilityLabel="Quiet the phone at prayer"
+              onValueChange={async (val) => {
+                await patchAndSync({ quietPhoneEnabled: val });
+                void rescheduleSmartNotifications();
+              }}
+              accessibilityLabel="Quiet at prayer"
             />
           </View>
         </SpiritualCard>
+
+        <SectionTitleRow title="Sehri and iftar siren" />
+        <FastingSirenCard
+          settings={settings}
+          schedule={scheduleFor(settings, today)}
+          onChange={setSettings}
+        />
 
         {/* Made for you section */}
         <SectionTitleRow title="Made for you" />
@@ -268,16 +293,15 @@ export default function DeenSetupScreen() {
           <View style={styles.groupRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>Ramadan mode</Text>
-              <Text style={styles.rowSub}>Turns on when you confirm the moon</Text>
+              <Text style={styles.rowSub}>
+                {ramadanOn && !ramadanTiming.isCurrentlyRamadan
+                  ? `Ready. Starts by itself around ${formatDayMonth(ramadanTiming.expectedStartIso)}`
+                  : "Sehri alarms, and no food or water reminders until iftar"}
+              </Text>
             </View>
             <SpiritualToggle
-              value={settings.ramadanModeEnabled}
-              onValueChange={(val) =>
-                void patchAndSync({
-                  ramadanModeEnabled: val,
-                  ramadanStartIso: val ? settings.ramadanStartIso ?? today : null,
-                })
-              }
+              value={ramadanOn}
+              onValueChange={(val) => void setRamadanMode(val)}
               accessibilityLabel="Ramadan mode"
             />
           </View>
@@ -287,11 +311,13 @@ export default function DeenSetupScreen() {
           <View style={styles.groupRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>Excused days</Text>
-              <Text style={styles.rowSub}>Pauses prayers and fasts, keeps streaks</Text>
+              <Text style={styles.rowSub}>
+                Pauses prayer and fasting reminders, and leaves Namaz out of your habit score
+              </Text>
             </View>
             <SpiritualToggle
               value={settings.excusedDaysEnabled}
-              onValueChange={(val) => void patchAndSync({ excusedDaysEnabled: val })}
+              onValueChange={(val) => void setExcused(val)}
               accessibilityLabel="Excused days"
             />
           </View>
@@ -301,7 +327,7 @@ export default function DeenSetupScreen() {
           <View style={styles.groupRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>Keep worship private</Text>
-              <Text style={styles.rowSub}>Never in shared cards or leaderboards</Text>
+              <Text style={styles.rowSub}>Worship badges are shared without details</Text>
             </View>
             <SpiritualToggle
               value={settings.keepWorshipPrivate}
@@ -311,22 +337,6 @@ export default function DeenSetupScreen() {
           </View>
         </SpiritualCard>
       </ScrollView>
-
-      <CityPickerModal
-        visible={pickerMode !== null}
-        mode={pickerMode ?? "city"}
-        selectedCityId={settings.cityId}
-        selectedMethodId={settings.calculationMethod}
-        onSelectCity={async (cityId) => {
-          const next = await selectDeenCity(cityId);
-          setSettings(next);
-          void rebuildSpiritualNotifications();
-        }}
-        onSelectMethod={async (methodId) => {
-          await patchAndSync({ calculationMethod: methodId });
-        }}
-        onClose={() => setPickerMode(null)}
-      />
     </View>
   );
 }

@@ -7,12 +7,12 @@ import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { Share } from "react-native";
 
-import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { addCalendarDays, todayISO, toLocalISO } from "@/lib/dateUtils";
 import {
   getAllHabits,
   getGlobalLongestStreak,
   getGlobalStreak,
-  getRecentDailyEntries,
+  getDailyEntriesSince,
   getUrgeSessions,
 } from "@/lib/firestoreDatabase";
 import {
@@ -68,7 +68,7 @@ export async function generateAndShareExport(
       getGlobalStreak().catch(() => 0),
       getGlobalLongestStreak().catch(() => 0),
       getAllHabits().catch(() => []),
-      getRecentDailyEntries(120).catch(() => []),
+      getDailyEntriesSince(cutoff).catch(() => []),
     ]);
     const filtered = entries.filter((e) => e.date >= cutoff);
     sectionsHtml.push(`
@@ -80,7 +80,6 @@ export async function generateAndShareExport(
           filtered.length === 0
             ? `<tr><td colspan="4">No habit entries recorded in this range.</td></tr>`
             : filtered
-                .slice(0, 60)
                 .map(
                   (e) =>
                     `<tr><td>${escapeHtml(e.date)}</td><td>${escapeHtml(e.mode)}</td><td>${e.checkedHabits}/${e.totalHabits}</td><td>${e.completionPercentage}%</td></tr>`,
@@ -116,7 +115,6 @@ export async function generateAndShareExport(
           prayerRows.length === 0
             ? `<tr><td colspan="2">No prayer records in this range.</td></tr>`
             : prayerRows
-                .slice(0, 60)
                 .map((r) => {
                   const list = Object.entries(r.prayers)
                     .map(([k, v]) => `${k}: ${v?.status ?? ""}`)
@@ -154,7 +152,6 @@ export async function generateAndShareExport(
           fMeals.length === 0
             ? `<tr><td colspan="4">No meals logged in this range.</td></tr>`
             : fMeals
-                .slice(0, 60)
                 .map(
                   (m) =>
                     `<tr><td>${escapeHtml(m.localDate)}</td><td>${escapeHtml(m.title)}</td><td>${Math.round(m.kcal)} kcal</td><td>${Math.round(m.proteinG)} g</td></tr>`,
@@ -182,7 +179,6 @@ export async function generateAndShareExport(
           fWorkouts.length === 0
             ? `<tr><td colspan="4">No workouts logged in this range.</td></tr>`
             : fWorkouts
-                .slice(0, 60)
                 .map(
                   (w) =>
                     `<tr><td>${escapeHtml(w.localDate)}</td><td>${escapeHtml(w.type)}</td><td>${w.minutes} min</td><td>${Math.round(w.kcal)} kcal</td></tr>`,
@@ -205,7 +201,7 @@ export async function generateAndShareExport(
       getLocalUrgeSessions().catch(() => []),
     ]);
     const merged = mergeUrgeSessions(remoteU, localU).filter(
-      (u) => (u.startedAt || "").slice(0, 10) >= cutoff,
+      (u) => (u.startedAt ? toLocalISO(new Date(u.startedAt)) : "") >= cutoff,
     );
     sectionsHtml.push(`
       <h2>Urges & Slips (Private)</h2>
@@ -215,10 +211,9 @@ export async function generateAndShareExport(
           merged.length === 0
             ? `<tr><td colspan="4">No urge sessions in this range.</td></tr>`
             : merged
-                .slice(0, 60)
                 .map(
                   (u) =>
-                    `<tr><td>${escapeHtml((u.startedAt || "").slice(0, 10))}</td><td>${escapeHtml(u.status)}</td><td>${u.startIntensity} &rarr; ${u.endIntensity}</td><td>${Math.round((u.durationSeconds || 0) / 60)} min</td></tr>`,
+                    `<tr><td>${escapeHtml((u.startedAt ? toLocalISO(new Date(u.startedAt)) : ""))}</td><td>${escapeHtml(u.status)}</td><td>${u.startIntensity} &rarr; ${u.endIntensity}</td><td>${Math.round((u.durationSeconds || 0) / 60)} min</td></tr>`,
                 )
                 .join("")
         }
@@ -227,7 +222,7 @@ export async function generateAndShareExport(
     csvLines.push("URGES AND SLIPS", "Date,Status,StartIntensity,EndIntensity,Minutes");
     for (const u of merged) {
       csvLines.push(
-        `${(u.startedAt || "").slice(0, 10)},${u.status},${u.startIntensity},${u.endIntensity},${Math.round((u.durationSeconds || 0) / 60)}`,
+        `${(u.startedAt ? toLocalISO(new Date(u.startedAt)) : "")},${u.status},${u.startIntensity},${u.endIntensity},${Math.round((u.durationSeconds || 0) / 60)}`,
       );
     }
     csvLines.push("");

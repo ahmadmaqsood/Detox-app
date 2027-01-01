@@ -22,7 +22,7 @@ import {
 } from "@/components/spiritual/SpiritualPrimitives";
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
 import {
-  computeRamadanTiming,
+  ramadanSeason,
   formatReadableDate,
   formatShortDayMonth,
 } from "@/lib/spiritual/prayerMath";
@@ -53,7 +53,7 @@ const ODD_NIGHTS: OddNightNumber[] = [21, 23, 25, 27, 29];
 export default function RamadanLastTenScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { setDetox } = useDetox();
+  const { detox, setDetox } = useDetox();
 
   const [settings, setSettings] = useState<DeenSettings | null>(null);
   const [ramadan, setRamadan] = useState<RamadanState | null>(null);
@@ -78,7 +78,7 @@ export default function RamadanLastTenScreen() {
 
   const timing = useMemo(() => {
     if (!settings || !ramadan) return null;
-    return computeRamadanTiming(
+    return ramadanSeason(
       today,
       settings.hijriOffsetDays,
       ramadan.startDateIso ?? settings.ramadanStartIso,
@@ -114,9 +114,13 @@ export default function RamadanLastTenScreen() {
 
   const handleToggleItikaf = async (val: boolean) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    const updated = await updateRamadanState({ itikafModeEnabled: val });
+    const updated = await updateRamadanState({
+      itikafModeEnabled: val,
+      itikafStartedDetox: val && !detox,
+    });
     setRamadan(updated);
-    if (val) setDetox(true);
+    if (val) void setDetox(true);
+    else if (ramadan.itikafStartedDetox) void setDetox(false);
   };
 
   return (
@@ -214,6 +218,16 @@ export default function RamadanLastTenScreen() {
                     <Text style={styles.checkTitle}>{item.title}</Text>
                     <Text style={styles.checkSub}>{item.subtitle}</Text>
                   </View>
+                  {item.route ? (
+                    <Pressable
+                      onPress={() => router.push(item.route as any)}
+                      hitSlop={12}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open: ${item.title}`}
+                    >
+                      <Ionicons name="chevron-forward" size={20} color={SPIRITUAL_COLORS.darkInk} />
+                    </Pressable>
+                  ) : null}
                 </Pressable>
               </View>
             );
@@ -230,7 +244,7 @@ export default function RamadanLastTenScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.checkTitle}>I'tikaf mode</Text>
             <Text style={styles.checkSub}>
-              Detox stays on, only Deen and calls work
+              Keeps Detox on until you turn this off
             </Text>
           </View>
           <SpiritualToggle

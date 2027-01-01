@@ -25,25 +25,33 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
   IconTile,
+  RoundIconBtn,
   SpiritualButton,
   SpiritualCard,
   SpiritualLoadingView,
   SpiritualScreenHeader,
   SpiritualToggle,
 } from "@/components/spiritual/SpiritualPrimitives";
+import { FastingDuaCard } from "@/components/spiritual/FastingDuaCard";
+import { FastingSirenCard } from "@/components/spiritual/FastingSirenCard";
 import { todayISO } from "@/lib/dateUtils";
+import { scheduleFor } from "@/lib/spiritual/deenDayRules";
 import { getCurrentDailyTargets } from "@/lib/health/healthStorage";
 import {
-  computePrayerSchedule,
   formatTime12h,
 } from "@/lib/spiritual/prayerMath";
-import { buildSuggestedRamadanMeals } from "@/lib/spiritual/spiritualCatalog";
+import {
+  buildSuggestedRamadanMeals,
+  IFTAR_DUA,
+  IFTAR_DUA_BEFORE,
+  SEHRI_DUA,
+} from "@/lib/spiritual/spiritualCatalog";
+import { getNightGlasses, setNightGlasses } from "@/lib/spiritual/ramadanWater";
 import { rebuildSpiritualNotifications } from "@/lib/spiritual/spiritualNotifications";
 import {
   getDeenSettings,
   getRamadanState,
   saveRamadanMeals,
-  setRamadanWaterGlasses,
   updateRamadanState,
 } from "@/lib/spiritual/spiritualStorage";
 import {
@@ -88,6 +96,7 @@ export default function RamadanMealsScreen() {
   const [settings, setSettings] = useState<DeenSettings | null>(null);
   const [ramadan, setRamadan] = useState<RamadanState | null>(null);
   const [dailyCalTarget, setDailyCalTarget] = useState<number>(1870);
+  const [waterCount, setWaterCount] = useState(0);
 
   const [editingMeal, setEditingMeal] = useState<RamadanMealSlot | null>(null);
   const [editDesc, setEditDesc] = useState("");
@@ -104,6 +113,7 @@ export default function RamadanMealsScreen() {
     ]);
     setSettings(s);
     setRamadan(r);
+    setWaterCount(await getNightGlasses(s));
     if (targets?.kcal && targets.kcal > 0) {
       setDailyCalTarget(Math.round(targets.kcal));
     }
@@ -117,14 +127,7 @@ export default function RamadanMealsScreen() {
 
   const schedule = useMemo(() => {
     if (!settings) return null;
-    return computePrayerSchedule({
-      isoDate: today,
-      lat: settings.lat,
-      lng: settings.lng,
-      timezoneOffsetHours: settings.timezoneOffsetHours,
-      methodId: settings.calculationMethod,
-      asrJuristic: settings.asrJuristic,
-    });
+    return scheduleFor(settings, today);
   }, [settings, today]);
 
   if (!settings || !ramadan || !schedule) {
@@ -132,8 +135,18 @@ export default function RamadanMealsScreen() {
   }
 
   const sehriTime = formatTime12h(
-    new Date(schedule.times.fajr.getTime() - 40 * 60_000),
+    new Date(schedule.times.fajr.getTime() - ramadan.sehriMinutesBefore * 60_000),
   );
+  const workoutTime = formatTime12h(new Date(schedule.times.isha.getTime() + 90 * 60_000));
+
+  const changeSehriAlarm = async (by: number) => {
+    Haptics.selectionAsync().catch(() => {});
+    const updated = await updateRamadanState((r) => ({
+      sehriMinutesBefore: Math.max(20, Math.min(120, r.sehriMinutesBefore + by)),
+    }));
+    setRamadan(updated);
+    void rebuildSpiritualNotifications();
+  };
   const meals =
     ramadan.customMeals.length > 0
       ? ramadan.customMeals
@@ -145,14 +158,13 @@ export default function RamadanMealsScreen() {
 
   const plannedKcal = meals.reduce((sum, m) => sum + (m.kcal || 0), 0);
   const calPct = Math.min(100, Math.round((plannedKcal / Math.max(1, dailyCalTarget)) * 100));
-  const waterCount = ramadan.waterByDate[today] ?? 0;
 
   const handleTapGlass = async (glassIndex: number) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     const target = glassIndex + 1;
     const nextVal = waterCount === target ? glassIndex : target;
-    const updated = await setRamadanWaterGlasses(nextVal, today);
-    setRamadan(updated);
+    setWaterCount(nextVal);
+    setWaterCount(await setNightGlasses(settings, nextVal));
   };
 
   const openMealEditor = (meal: RamadanMealSlot) => {
@@ -269,7 +281,7 @@ export default function RamadanMealsScreen() {
           </View>
 
           <Text style={styles.rowSub}>
-            2 at iftar, 4 through the evening, 2 at sehri
+            2 at iftar, 4 through the evening, 2 at sehri. Same water as in Diet
           </Text>
         </SpiritualCard>
 
@@ -288,7 +300,7 @@ export default function RamadanMealsScreen() {
               color={SPIRITUAL_COLORS.blueIcon}
             />
             <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Gym at {ramadan.workoutTimeLabel}</Text>
+              <Text style={styles.rowTitle}>Work out around {workoutTime}</Text>
               <Text style={styles.rowSub}>
                 After taraweeh. No heavy lifts while fasting
               </Text>
@@ -305,16 +317,23 @@ export default function RamadanMealsScreen() {
             />
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>
-                Sehri alarm,{" "}
-                {(() => {
-                  const [hh, mm] = (ramadan.sehriAlarmTime || "05:00").split(":").map(Number);
-                  const d = new Date(2026, 0, 1, Number.isFinite(hh) ? hh : 5, Number.isFinite(mm) ? mm : 0);
-                  return formatTime12h(d);
-                })()}
+                Sehri alarm, {sehriTime}
               </Text>
               <Text style={styles.rowSub}>
-                And a nudge 10 minutes before it ends
+                {ramadan.sehriMinutesBefore} minutes before Fajr, and again 10 minutes before
               </Text>
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 8 }}>
+                <RoundIconBtn
+                  icon="remove"
+                  onPress={() => void changeSehriAlarm(-5)}
+                  accessibilityLabel="Ring 5 minutes later"
+                />
+                <RoundIconBtn
+                  icon="add"
+                  onPress={() => void changeSehriAlarm(5)}
+                  accessibilityLabel="Ring 5 minutes earlier"
+                />
+              </View>
             </View>
             <SpiritualToggle
               value={ramadan.sehriAlarmEnabled}
@@ -327,6 +346,11 @@ export default function RamadanMealsScreen() {
             />
           </View>
         </SpiritualCard>
+
+        <FastingSirenCard settings={settings} schedule={schedule} onChange={setSettings} />
+        <FastingDuaCard dua={SEHRI_DUA} />
+        <FastingDuaCard dua={IFTAR_DUA_BEFORE} />
+        <FastingDuaCard dua={IFTAR_DUA} />
 
         {/* Medical Safety Warning (#FFE9E3) */}
         <View style={styles.safetyCard}>

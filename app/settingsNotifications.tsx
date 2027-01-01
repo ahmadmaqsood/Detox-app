@@ -8,6 +8,8 @@
  * - Quiet hours: 11:00 PM to 5:30 AM + Lock-screen privacy note
  */
 
+import { formatClock, parseClock } from "@/lib/notificationRules";
+import { getUrgeReminderPref } from "@/lib/urgeSupportService";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -37,10 +39,13 @@ export default function SettingsNotificationsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [prefs, setPrefs] = useState<NotificationSettingsPrefs | null>(null);
+  const [riskyLabel, setRiskyLabel] = useState("12:45 AM");
 
   const load = useCallback(async () => {
     const appSet = await getAppSettings();
     setPrefs(appSet.notifications);
+    const urge = (await getUrgeReminderPref()) ?? parseClock(appSet.notifications.riskyTime);
+    setRiskyLabel(formatClock(urge.hour, urge.minute));
   }, []);
 
   useFocusEffect(
@@ -168,7 +173,7 @@ export default function SettingsNotificationsScreen() {
             />
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>Before your risky time</Text>
-              <Text style={styles.rowSub}>12:45 AM, a quiet message</Text>
+              <Text style={styles.rowSub}>{riskyLabel}, a quiet message</Text>
             </View>
             <SpiritualToggle
               value={prefs.beforeRiskyTime}

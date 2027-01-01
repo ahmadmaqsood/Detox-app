@@ -17,9 +17,11 @@ import { sumSlotItems } from "@/lib/health/calculations";
 import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { searchFoods } from "@/lib/health/foodCatalog";
 import { HEALTH_COLORS, HEALTH_RADIUS } from "@/lib/health/healthTheme";
+import { getMealPhoto } from "@/lib/health/mealPhoto";
 import type { FoodItem, MealSlot } from "@/lib/health/types";
 import { DishFigure } from "../figures/DishFigure";
 import { ActionButton } from "../HealthPrimitives";
+import { OwnFoodForm } from "./OwnFoodForm";
 
 const QUICK_MODS = ["+ 200 g rice", "+ cooked in 1 tsp oil", "+ raita"];
 
@@ -30,20 +32,23 @@ export function AddMealModal({
   onClose,
   onReadWithAi,
   onPickFood,
+  onSaveOwnFood,
   onQuickSlot,
 }: {
   visible: boolean;
   slots: MealSlot[];
   customFoods: FoodItem[];
   onClose: () => void;
-  onReadWithAi: (text: string, source: "text" | "photo") => void;
+  onReadWithAi: (text: string, source: "text" | "photo", photo?: string) => Promise<boolean>;
   onPickFood: (food: FoodItem) => void;
+  onSaveOwnFood: (food: FoodItem) => void;
   onQuickSlot: (slot: MealSlot) => void;
 }) {
   const insets = useSafeAreaInsets();
   const [textInput, setTextInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
 
   const results = useMemo(
     () => searchFoods(searchQuery, customFoods, 12),
@@ -55,12 +60,31 @@ export function AddMealModal({
     [textInput],
   );
 
-  const handleCameraPress = (kind: "camera" | "gallery") => {
+  const closeSearch = () => {
+    setSearchQuery("");
+    setShowSearch(false);
+    setOwnOpen(false);
+  };
+
+  const close = () => {
+    closeSearch();
+    onClose();
+  };
+
+  const handleCameraPress = async (kind: "camera" | "gallery") => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    Alert.alert(
-      kind === "camera" ? "Camera meal scan" : "Gallery meal scan",
-      "Qwen AI vision parsing is already wired (photos are deleted immediately after reading). To enable live camera/gallery capture on your device, install:\n\nnpx expo install expo-image-picker expo-image-manipulator\n\nFor now, type or tap a usual meal below to test the full AI reading flow!",
-    );
+    try {
+      const photo = await getMealPhoto(kind);
+      if (photo) await read("photo", photo);
+    } catch (e) {
+      console.warn("Meal photo failed:", e);
+      Alert.alert("That photo didn't work", "Try another one, or type your meal.");
+    }
+  };
+
+  /** The text stays until it was read, so nothing has to be typed twice. */
+  const read = async (source: "text" | "photo", photo?: string) => {
+    if (await onReadWithAi(textInput.trim(), source, photo)) setTextInput("");
   };
 
   const handleModPress = (mod: string) => {
@@ -73,16 +97,16 @@ export function AddMealModal({
     Haptics.selectionAsync().catch(() => {});
     Alert.alert(
       "Voice input",
-      "Use your phone keyboard's built-in microphone inside the text box to speak in English, Urdu, or Roman Urdu — zero extra AI cost.",
+      "Use your phone keyboard's built-in microphone inside the text box to speak in English, Urdu, or Roman Urdu.",
     );
   };
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
       <View style={[styles.root, { paddingTop: Math.max(insets.top, 14) }]}>
         {/* Header: X | Add a meal */}
         <View style={styles.header}>
-          <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
+          <Pressable onPress={close} hitSlop={10} style={styles.closeBtn} accessibilityLabel="Close">
             <Ionicons name="close" size={20} color={HEALTH_COLORS.ink} />
           </Pressable>
           <Text style={styles.title}>Add a meal</Text>
@@ -97,78 +121,84 @@ export function AddMealModal({
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {/* Dark Camera Viewfinder Frame w/ Mint Corner Brackets */}
-          <View style={styles.viewfinder}>
-            <View style={[styles.corner, styles.cornerTL]} />
-            <View style={[styles.corner, styles.cornerTR]} />
-            <View style={[styles.corner, styles.cornerBL]} />
-            <View style={[styles.corner, styles.cornerBR]} />
+          {/* While searching only the search is shown, or the keyboard hides the results */}
+          {!showSearch && (
+            <>
+              {/* Dark Camera Viewfinder Frame w/ Mint Corner Brackets */}
+              <View style={styles.viewfinder}>
+                <View style={[styles.corner, styles.cornerTL]} />
+                <View style={[styles.corner, styles.cornerTR]} />
+                <View style={[styles.corner, styles.cornerBL]} />
+                <View style={[styles.corner, styles.cornerBR]} />
 
-            <DishFigure kind={previewKind} size={148} darkBg animated />
+                <DishFigure kind={previewKind} size={148} darkBg animated />
 
-            <View style={styles.camControls}>
-              <Pressable
-                onPress={() => handleCameraPress("gallery")}
-                style={styles.galleryBtn}
-                accessibilityLabel="Choose from gallery"
-              >
-                <Ionicons name="image-outline" size={20} color="#FFFFFF" />
-              </Pressable>
-              <Pressable
-                onPress={() => handleCameraPress("camera")}
-                style={styles.shutterOuter}
-                accessibilityLabel="Take photo"
-              >
-                <View style={styles.shutterInner} />
-              </Pressable>
-              <View style={{ width: 44 }} />
-            </View>
-          </View>
+                <View style={styles.camControls}>
+                  <Pressable
+                    onPress={() => void handleCameraPress("gallery")}
+                    style={styles.galleryBtn}
+                    accessibilityLabel="Choose from gallery"
+                  >
+                    <Ionicons name="image-outline" size={20} color="#FFFFFF" />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void handleCameraPress("camera")}
+                    style={styles.shutterOuter}
+                    accessibilityLabel="Take photo"
+                  >
+                    <View style={styles.shutterInner} />
+                  </Pressable>
+                  <View style={{ width: 44 }} />
+                </View>
+              </View>
 
-          {/* Tell me what it is Card */}
-          <View style={styles.promptCard}>
-            <Text style={styles.promptLabel}>Or tell me what it is</Text>
-            <View style={styles.inputRow}>
-              <TextInput
-                value={textInput}
-                onChangeText={setTextInput}
-                multiline
-                placeholder="Boiled rice with 150 g chicken"
-                placeholderTextColor={HEALTH_COLORS.subtle}
-                style={styles.textArea}
-              />
-              <Pressable onPress={handleMicPress} style={styles.micBtn}>
-                <Ionicons name="mic-outline" size={21} color="#FFFFFF" />
-              </Pressable>
-            </View>
+              {/* Tell me what it is Card */}
+              <View style={styles.promptCard}>
+                <Text style={styles.promptLabel}>Or tell me what it is</Text>
+                <View style={styles.inputRow}>
+                  <TextInput
+                    value={textInput}
+                    onChangeText={setTextInput}
+                    multiline
+                    placeholder="Boiled rice with 150 g chicken"
+                    placeholderTextColor={HEALTH_COLORS.subtle}
+                    style={styles.textArea}
+                  />
+                  <Pressable onPress={handleMicPress} style={styles.micBtn} accessibilityLabel="Voice input">
+                    <Ionicons name="mic-outline" size={21} color="#FFFFFF" />
+                  </Pressable>
+                </View>
 
-            <View style={styles.modsWrap}>
-              {QUICK_MODS.map((mod) => (
-                <Pressable
-                  key={mod}
-                  onPress={() => handleModPress(mod)}
-                  style={styles.modChip}
-                >
-                  <Text style={styles.modText}>{mod}</Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
+                <View style={styles.modsWrap}>
+                  {QUICK_MODS.map((mod) => (
+                    <Pressable
+                      key={mod}
+                      onPress={() => handleModPress(mod)}
+                      style={styles.modChip}
+                    >
+                      <Text style={styles.modText}>{mod}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+
+            </>
+          )}
 
           {/* Your Usual Meals 4-up Grid (real slots only) or Food Library */}
           <View style={{ gap: 10 }}>
             <View style={styles.usualHeader}>
               <Text style={styles.sectionTitle}>
-                {usualSlots.length > 0 ? "Your usual meals" : "Food library"}
+                {showSearch ? "Search foods" : usualSlots.length > 0 ? "Your usual meals" : "Food library"}
               </Text>
-              <Pressable onPress={() => setShowSearch((v) => !v)} hitSlop={8}>
+              <Pressable onPress={() => (showSearch ? closeSearch() : setShowSearch(true))} hitSlop={8}>
                 <Text style={styles.searchToggle}>
-                  {showSearch ? "Hide search" : "Search DB"}
+                  {showSearch ? "Back" : "Search foods"}
                 </Text>
               </Pressable>
             </View>
 
-            {usualSlots.length > 0 && (
+            {!showSearch && usualSlots.length > 0 && (
               <View style={styles.usualGrid}>
                 {usualSlots.map((slot) => {
                   const kcal = sumSlotItems(slot.items).kcal;
@@ -196,18 +226,44 @@ export function AddMealModal({
           </View>
 
           {/* Optional Offline Food DB Search (auto-expanded when no usual slots yet) */}
-          {(showSearch || usualSlots.length === 0) && (
+          {ownOpen ? (
+            <OwnFoodForm
+              initialName={searchQuery.trim()}
+              onSave={(food) => {
+                closeSearch();
+                onSaveOwnFood(food);
+              }}
+            />
+          ) : (showSearch || usualSlots.length === 0) && (
             <View style={{ gap: 8 }}>
               <View style={styles.searchBar}>
                 <Ionicons name="search" size={18} color={HEALTH_COLORS.muted} />
                 <TextInput
                   value={searchQuery}
                   onChangeText={setSearchQuery}
+                  onFocus={() => setShowSearch(true)}
+                  autoFocus={showSearch}
                   placeholder="pudding, pasta, biryani, oats, tea, mango..."
                   placeholderTextColor={HEALTH_COLORS.subtle}
                   style={styles.searchInput}
                 />
               </View>
+              {searchQuery.trim() && results.length === 0 ? (
+                <Pressable
+                  onPress={() => {
+                    setTextInput(searchQuery.trim());
+                    closeSearch();
+                  }}
+                  accessibilityRole="button"
+                  style={styles.foodRow}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.foodName}>{`"${searchQuery.trim()}" is not in the list`}</Text>
+                    <Text style={styles.foodMeta}>Tap to have it read for you instead</Text>
+                  </View>
+                  <Ionicons name="arrow-up-circle" size={24} color={HEALTH_COLORS.primary} />
+                </Pressable>
+              ) : null}
               {results.map((food) => {
                 const visual = food.dishVisual ?? resolveDishVisual(food.nameEn);
                 return (
@@ -215,6 +271,7 @@ export function AddMealModal({
                     key={food.id}
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
+                      closeSearch();
                       onPickFood(food);
                     }}
                     style={styles.foodRow}
@@ -231,23 +288,40 @@ export function AddMealModal({
                   </Pressable>
                 );
               })}
+              <Pressable
+                onPress={() => {
+                  setShowSearch(true);
+                  setOwnOpen(true);
+                }}
+                accessibilityRole="button"
+                style={styles.foodRow}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.foodName}>Add your own food</Text>
+                  <Text style={styles.foodMeta}>Type its calories once, use it every time</Text>
+                </View>
+                <Ionicons name="create-outline" size={22} color={HEALTH_COLORS.primary} />
+              </Pressable>
             </View>
           )}
 
           {/* Main CTA */}
-          <ActionButton
-            label="Read my meal"
-            disabled={textInput.trim().length < 2}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-              onReadWithAi(textInput.trim(), "text");
-              setTextInput("");
-            }}
-            style={{ height: 60, borderRadius: 30, marginTop: 4 }}
-          />
-          <Text style={styles.privacyNote}>
-            Powered by qwen/qwen3.8-27b. Photos are deleted immediately after reading.
-          </Text>
+          {!showSearch && (
+            <>
+              <ActionButton
+                label="Read my meal"
+                disabled={textInput.trim().length < 2}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                  void read("text");
+                }}
+                style={{ height: 60, borderRadius: 30, marginTop: 4 }}
+              />
+              <Text style={styles.privacyNote}>
+                Photos are only used to read your meal. They are not saved to your account.
+              </Text>
+            </>
+          )}
         </ScrollView>
       </View>
     </Modal>

@@ -4,8 +4,8 @@
  * - Dynamic SVG avatar (switches to worried expression on wrong password)
  * - Email & Password inputs with show/hide toggle + "Forgot it?" link
  * - Red inline mismatch error matching design ("That password doesn't match. Try again, or reset it.")
- * - Soft-deleted account reactivation dialog
- * - Mint "Log in" button, "Continue with Google", and Fingerprint quick-sign-in button
+ * - Deactivated accounts stay logged out and are told how to contact us
+ * - Mint "Log in" button and "Continue with Google"
  */
 
 import { Ionicons } from "@expo/vector-icons";
@@ -36,10 +36,10 @@ import {
   mapLoginError,
   performEmailLogin,
   performGoogleSignIn,
+  saveReactivationRequest,
 } from "@/lib/auth/authService";
-import { openAdminReactivationEmail } from "@/lib/emailService";
-import { requestAccountReactivation } from "@/lib/firestoreDatabase";
-import { getAppSettings } from "@/lib/settings/settingsStorage";
+import { showDeactivatedAccountAlert } from "@/lib/emailService";
+import { getSavedOnboardingAnswers } from "@/lib/onboarding/savedAnswers";
 import { SPIRITUAL_CARD_SHADOW } from "@/lib/spiritual/spiritualTheme";
 
 export default function LoginScreen() {
@@ -72,31 +72,11 @@ export default function LoginScreen() {
     try {
       const result = await performEmailLogin(email, password);
       if (result.status === "deactivated") {
-        Alert.alert(
-          "Account Deactivated",
-          "This account has been marked as deleted/inactive. You cannot log in until an administrator approves your account.",
-          [
-            { text: "Cancel", style: "cancel" },
-            {
-              text: "Email Admin",
-              onPress: async () => {
-                await requestAccountReactivation(
-                  result.uid,
-                  result.email,
-                  result.firstName,
-                );
-                await openAdminReactivationEmail(
-                  result.email,
-                  result.firstName,
-                  result.uid,
-                );
-                Alert.alert(
-                  "Request Sent",
-                  "Your reactivation request has been sent to the admin.",
-                );
-              },
-            },
-          ],
+        // The email is what counts; this only puts the request on record too.
+        showDeactivatedAccountAlert(result, () =>
+          saveReactivationRequest(result.email, password, result.firstName).catch(
+            (e) => console.warn("Saving the reactivation request failed:", e),
+          ),
         );
         return;
       }
@@ -124,6 +104,12 @@ export default function LoginScreen() {
       const res = await performGoogleSignIn();
       if (res.status === "ok") {
         router.replace("/(drawer)/(tabs)/today" as any);
+      } else if (res.status === "deactivated") {
+        showDeactivatedAccountAlert({
+          email: res.email ?? "",
+          firstName: res.firstName,
+          uid: res.uid,
+        });
       } else {
         Alert.alert(
           "Google Sign-In",
@@ -137,21 +123,11 @@ export default function LoginScreen() {
     }
   }, [router]);
 
-  const onBiometricPress = useCallback(async () => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    const settings = await getAppSettings().catch(() => null);
-    if (!settings?.privacy.lockWithFingerprint) {
-      Alert.alert(
-        "Fingerprint unlock",
-        "Log in once with your email and enable Fingerprint lock in Settings → Privacy and lock.",
-      );
-      return;
-    }
-    Alert.alert(
-      "Fingerprint ready",
-      "Your session was signed out for security. Enter your password once to re-enable quick fingerprint unlock on this phone.",
-    );
-  }, []);
+  /** The questions decide a new account's place and habits, so they come first. */
+  const onCreateAccount = useCallback(async () => {
+    const answers = await getSavedOnboardingAnswers();
+    router.push((answers ? "/(auth)/signup" : "/onboarding") as any);
+  }, [router]);
 
   return (
     <KeyboardAvoidingView
@@ -253,31 +229,14 @@ export default function LoginScreen() {
             >
               <Text style={styles.googleBtnText}>Continue with Google</Text>
             </Pressable>
-
-            <Pressable
-              onPress={onBiometricPress}
-              style={({ pressed }) => [
-                styles.biometricBtn,
-                pressed && { opacity: 0.85 },
-              ]}
-              accessibilityLabel="Fingerprint unlock"
-            >
-              <Ionicons
-                name="finger-print-outline"
-                size={23}
-                color={AUTH_COLORS.ink}
-              />
-            </Pressable>
           </View>
         </View>
 
         <View style={styles.bottomRow}>
           <Text style={styles.bottomMuted}>New here? </Text>
-          <Link href="/(auth)/signup" asChild>
-            <Pressable hitSlop={8}>
-              <Text style={styles.bottomLink}>Create an account</Text>
-            </Pressable>
-          </Link>
+          <Pressable onPress={onCreateAccount} hitSlop={8}>
+            <Text style={styles.bottomLink}>Create an account</Text>
+          </Pressable>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -366,15 +325,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "700",
     color: AUTH_COLORS.ink,
-  },
-  biometricBtn: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
-    ...SPIRITUAL_CARD_SHADOW,
   },
   bottomRow: {
     flexDirection: "row",

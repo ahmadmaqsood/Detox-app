@@ -70,6 +70,8 @@ export function HealthBottomNav({
                   router.push(tab.route as any);
                 }
               }}
+              accessibilityRole="tab"
+              accessibilityLabel={tab.label}
               style={[styles.tabItem, isActive && styles.tabItemActive]}
             >
               <Ionicons

@@ -1,8 +1,10 @@
 import { Caption, Heading } from "@/components/Typography";
 import { computeLifecycleProgress, type LifecycleProgress } from "@/lib/adaptiveHabitEngine";
-import { updateHabit } from "@/lib/firestoreDatabase";
+import { toggleHabitPaused } from "@/lib/profile/profileStorage";
+import { noticeSavedLater } from "@/lib/savedLater";
 import type { Habit } from "@/lib/types";
 import { useAppTheme } from "@/theme";
+import { limeOn } from "@/theme/colors";
 import { radius, spacing } from "@/theme/spacing";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
@@ -34,7 +36,7 @@ export function HabitLifecycleCard({
     return computeLifecycleProgress(habit, streak);
   }, [habit, streak]);
 
-  const neonLime = "#D4FE33";
+  const neonLime = limeOn(t.background);
 
   const handleArchive = () => {
     Alert.alert(
@@ -49,9 +51,13 @@ export function HabitLifecycleCard({
             try {
               setArchiving(true);
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-              await updateHabit(habit.id, { archived: true });
+              await toggleHabitPaused(habit, true); // same as pausing it in My habits
               onHabitArchived?.();
-            } catch {
+            } catch (e) {
+              if (noticeSavedLater(e)) {
+                onHabitArchived?.();
+                return;
+              }
               Alert.alert("Error", "Could not archive habit.");
             } finally {
               setArchiving(false);

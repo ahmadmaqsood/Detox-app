@@ -22,6 +22,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { HabitLoader } from "@/components/HabitLoader";
+import { LightStatusBar } from "@/components/spiritual/LightStatusBar";
 import {
   SPIRITUAL_BTN_SHADOW,
   SPIRITUAL_CARD_SHADOW,
@@ -117,6 +118,7 @@ export function SpiritualScreenHeader({
         { paddingTop: Math.max(insets.top, 12) + 10 },
       ]}
     >
+      {dark ? <LightStatusBar /> : null}
       <View style={styles.subHeaderLeft}>
         <RoundIconBtn
           icon="chevron-back"
@@ -328,6 +330,8 @@ export function SpiritualSegmentedControl<T extends string>({
           >
             <Text
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
               style={[
                 styles.segLabel,
                 {

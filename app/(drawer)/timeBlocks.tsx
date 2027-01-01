@@ -1,3 +1,4 @@
+import { todayISO } from "@/lib/dateUtils";
 import { PlatformSymbol } from '@/components/PlatformSymbol';
 import { type DrawerNavigationProp } from '@react-navigation/drawer';
 import * as Haptics from 'expo-haptics';
@@ -35,10 +36,6 @@ const CATEGORY_LABEL: Record<TimeBlockCategory, string> = {
 };
 
 const CATEGORIES: TimeBlockCategory[] = ['morning_routine', 'work_block', 'night_routine'];
-
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 export default function TimeBlocksScreen() {
   const t = useAppTheme();

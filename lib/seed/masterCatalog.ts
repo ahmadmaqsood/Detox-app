@@ -1457,14 +1457,23 @@ function challengeCatFor(cat: SeedAchievementCategory): SeedChallengeCategory {
  */
 export const MASTER_CHALLENGES: MasterChallengeSeed[] = [...MASTER_ACHIEVEMENTS]
   .sort((a, b) => Math.max(1, a.target) - Math.max(1, b.target) || a.xp - b.xp)
-  .map((a, i) => ({
-    id: i + 1,
-    defId: a.id,
-    name: a.title,
-    description: a.description,
-    duration: Math.max(1, a.target),
-    category: challengeCatFor(a.category),
-    rules: a.tagline,
-    difficulty: normalizeChallengeDiff(a.difficulty),
-    xp: a.xp,
-  }));
+  .map((a, i, sorted) => {
+    // A challenge is a streak of good days, so it is named after that. What the badge it comes
+    // from needs is shown in Badges.
+    const duration = Math.max(1, a.target);
+    const sameLength = sorted.filter((x) => Math.max(1, x.target) === duration);
+    const round = sameLength.length > 1 ? ` (${sameLength.indexOf(a) + 1} of ${sameLength.length})` : "";
+    return {
+      id: i + 1,
+      defId: a.id,
+      name: `${duration}-day streak${round}`,
+      description: `Finish at least half your habits ${
+        duration > 1 ? `${duration} days in a row` : "in one day"
+      }`,
+      duration,
+      category: challengeCatFor(a.category),
+      rules: a.tagline,
+      difficulty: normalizeChallengeDiff(a.difficulty),
+      xp: a.xp,
+    };
+  });

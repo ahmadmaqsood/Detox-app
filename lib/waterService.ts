@@ -1,5 +1,5 @@
 import { todayISO } from "@/lib/dateUtils";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { UserAsyncStorage as AsyncStorage } from "@/lib/userScopedStorage";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 import { getMetrics, saveMetrics } from "./firestoreDatabase";

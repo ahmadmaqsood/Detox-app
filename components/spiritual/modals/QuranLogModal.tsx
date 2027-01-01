@@ -7,6 +7,7 @@
 
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import * as WebBrowser from "expo-web-browser";
 import React, { useEffect, useState } from "react";
 import {
   Modal,
@@ -70,6 +71,8 @@ export function QuranActionModal({
 
   if (!mode) return null;
 
+  const readPage = Math.min(604, (quran.currentPage || 0) + 1);
+
   return (
     <Modal visible={mode !== null} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
@@ -90,7 +93,15 @@ export function QuranActionModal({
 
           {mode === "log" ? (
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 14 }}>
-              <Text style={styles.label}>Quick add pages read today</Text>
+              <SpiritualButton
+                label={`Read page ${readPage} on Quran.com`}
+                variant="softViolet"
+                icon="book-outline"
+                onPress={() => {
+                  void WebBrowser.openBrowserAsync(`https://quran.com/page/${readPage}`).catch(() => {});
+                }}
+              />
+              <Text style={styles.label}>How many pages did you read?</Text>
               <View style={styles.quickRow}>
                 {[1, 2, 4, 9, 20].map((n) => (
                   <Pressable

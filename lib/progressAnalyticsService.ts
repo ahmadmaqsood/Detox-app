@@ -3,9 +3,12 @@ import { todayISO, addCalendarDays } from "@/lib/dateUtils";
 import { getFirebaseAuth, getFirestoreDb } from "@/lib/firebase";
 import {
   getGlobalLongestStreak,
+  firstHabitDay,
   getGlobalStreak,
   requireUid,
 } from "@/lib/firestoreDatabase";
+import { habitSource } from "@/lib/habitLink";
+import { getDeenSettings, isExcusedDay } from "@/lib/spiritual/spiritualStorage";
 import type { DailyHabitEntry, Habit } from "@/lib/types";
 
 export type AnalyticsTimeRange = "7d" | "30d" | "90d" | "180d" | "365d";
@@ -143,6 +146,8 @@ export async function getProgressAnalyticsReport(
       getGlobalLongestStreak().catch(() => 0),
     ]);
 
+  const deen = await getDeenSettings();
+
   // Index catalog habits
   const catalogHabits: Habit[] = habitsSnap.docs
     .map((d) => d.data() as Habit)
@@ -181,6 +186,16 @@ export async function getProgressAnalyticsReport(
     dateList.push(addCalendarDays(toISO, -i));
   }
 
+  // Days that count: since the first habit, up to yesterday, and today once something is ticked.
+  // A day without any tick has no document, but it was still missed.
+  const firstDay = firstHabitDay(
+    habitsSnap.docs.map((d) => d.data() as any),
+    Array.from(entryMap.keys()),
+  );
+  const trackedDates = new Set(
+    dateList.filter((d) => d >= firstDay && (d < toISO || entryMap.has(d))),
+  );
+
   // 1. Overall Completion Rate & Correlation Series
   let totalRoutinePctSum = 0;
   let daysWithEntryData = 0;
@@ -196,7 +211,7 @@ export async function getProgressAnalyticsReport(
         ? Math.min(100, Math.max(0, Math.round(entryData.completionPercentage)))
         : 0;
 
-    if (entryData) {
+    if (trackedDates.has(d)) {
       totalRoutinePctSum += routineRate;
       daysWithEntryData++;
     }
@@ -244,7 +259,18 @@ export async function getProgressAnalyticsReport(
       ? entryData.habits
       : [];
 
+    if (!entryData && trackedDates.has(d)) {
+      for (const h of catalogHabits) {
+        const rec = habitCompletionCounts.get(h.id);
+        const excused = habitSource(h.name) === "prayer" && isExcusedDay(deen, d);
+        if (rec && !excused && !h.archived && String(h.createdAt ?? "").slice(0, 10) <= d) {
+          rec.total += 1;
+        }
+      }
+    }
+
     for (const h of habitsArr) {
+      if (h.excused) continue;
       const rec = habitCompletionCounts.get(h.id) ?? {
         completed: 0,
         total: 0,
@@ -265,16 +291,18 @@ export async function getProgressAnalyticsReport(
     const consistencyRate = Math.round((rec.completed / totalDays) * 100);
 
     // Calculate habit-specific streak
+    const namaz = habitSource(rec.name) === "prayer";
     let hStreak = 0;
-    for (let i = dateList.length - 1; i >= 0; i--) {
-      const entry = entryMap.get(dateList[i]);
-      const habitEntry = entry?.habits?.find((x: any) => x.id === habitId);
-      if (habitEntry?.completed) {
-        hStreak++;
-      } else {
-        break;
-      }
+    let longest = 0;
+    let run = 0;
+    for (const d of dateList) {
+      const done = Boolean(entryMap.get(d)?.habits?.find((x: any) => x.id === habitId)?.completed);
+      if (done) run++;
+      // Today isn't over yet, so an unticked today doesn't break the streak
+      else if (d !== toISO && !(namaz && isExcusedDay(deen, d))) run = 0;
+      longest = Math.max(longest, run);
     }
+    hStreak = run;
 
     let status: HabitAdoptionStatus["status"] = "in_progress";
     let advice = "Building consistency. Keep showing up daily.";
@@ -294,7 +322,7 @@ export async function getProgressAnalyticsReport(
       completedDays: rec.completed,
       consistencyRate,
       currentStreak: hStreak,
-      longestStreak: Math.max(hStreak, Math.round(rec.completed * 0.7)),
+      longestStreak: longest,
       status,
       advice,
     });
@@ -316,26 +344,26 @@ export async function getProgressAnalyticsReport(
     totalScheduledHabits: 0,
     avgCompletionRate: 0,
   }));
+  const dayRateSums = Array<number>(7).fill(0);
 
   for (const d of dateList) {
     const dt = new Date(d + "T12:00:00");
     const dayIdx = dt.getDay();
     const entryData = entryMap.get(d);
 
-    if (entryData) {
+    if (trackedDates.has(d)) {
       dayBuckets[dayIdx].totalOccurrences += 1;
-      const checked = Number(entryData.checkedHabits ?? 0);
-      const total = Number(entryData.totalHabits ?? 0);
+      dayRateSums[dayIdx] += Number(entryData?.completionPercentage ?? 0);
+      const checked = Number(entryData?.checkedHabits ?? 0);
+      const total = Number(entryData?.totalHabits ?? 0);
       dayBuckets[dayIdx].totalCompletedHabits += checked;
       dayBuckets[dayIdx].totalScheduledHabits += total;
     }
   }
 
   for (const b of dayBuckets) {
-    if (b.totalScheduledHabits > 0) {
-      b.avgCompletionRate = Math.round(
-        (b.totalCompletedHabits / b.totalScheduledHabits) * 100,
-      );
+    if (b.totalOccurrences > 0) {
+      b.avgCompletionRate = Math.round(dayRateSums[b.dayIndex] / b.totalOccurrences);
     }
   }
 

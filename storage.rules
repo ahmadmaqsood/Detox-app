@@ -1,0 +1,20 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isOwner(uid) { return request.auth != null && request.auth.uid == uid; }
+    function smallImage(mb) {
+      return request.resource.size < mb * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|webp|png)');
+    }
+    match /avatars/{uid}/{file} {
+      allow get, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && smallImage(1);
+    }
+    // meals/{uid}/2026-10-20_lunch.webp . Removed after 90 days by storage-lifecycle.json
+    match /meals/{uid}/{file} {
+      allow get, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && smallImage(1);
+    }
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}

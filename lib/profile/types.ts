@@ -37,7 +37,7 @@ export interface CustomPlace {
 }
 
 export interface PlacesPrefs {
-  activePlaceId: string; // "home" | "hostel" | "travel" | custom id
+  activePlaceId: string; // "home" | "hostel" | "office" | "travel" | custom id
   autoSwitchEnabled: boolean;
   customPlaces: CustomPlace[];
   updatedAt: number;

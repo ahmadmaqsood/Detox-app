@@ -1,3 +1,4 @@
+import { isSharingAllowed } from "@/lib/sharing";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -142,6 +143,7 @@ export default function UrgeShareScreen() {
   const handleShare = async () => {
     if (!session) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (!(await isSharingAllowed())) return;
     const updated: UrgeSessionRecord = {
       ...session,
       sharePrefs: prefs,

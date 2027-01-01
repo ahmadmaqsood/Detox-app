@@ -17,6 +17,7 @@ import {
   getHealthReminders,
   getWaterLogsForDate,
   saveHealthReminders,
+  setWaterGoal,
 } from "@/lib/health/healthStorage";
 import { HEALTH_COLORS, HEALTH_RADIUS } from "@/lib/health/healthTheme";
 import type { WaterLog } from "@/lib/health/types";
@@ -67,6 +68,14 @@ export default function DietWaterScreen() {
     await addWaterLog(ml, day);
     void rebuildHealthNotifications();
     await load();
+  };
+
+  const changeGoal = async (by: number) => {
+    Haptics.selectionAsync().catch(() => {});
+    const next = Math.min(6000, Math.max(1000, goalMl + by));
+    setGoalMl(next); // at once, so quick taps add up
+    await setWaterGoal(next);
+    void rebuildHealthNotifications();
   };
 
   const handleUndo = async () => {
@@ -180,6 +189,29 @@ export default function DietWaterScreen() {
           </Pressable>
         </HealthCard>
 
+        <HealthCard style={styles.customCard}>
+          <Text style={[styles.otherLbl, { flex: 1 }]}>Daily goal</Text>
+          <View style={styles.stepperGroup}>
+            <Pressable
+              onPress={() => void changeGoal(-250)}
+              accessibilityRole="button"
+              accessibilityLabel="Lower water goal"
+              style={styles.stepCircle}
+            >
+              <Ionicons name="remove" size={18} color={HEALTH_COLORS.primarySoftInk} />
+            </Pressable>
+            <Text style={styles.otherVal}>{goalMl.toLocaleString()} ml</Text>
+            <Pressable
+              onPress={() => void changeGoal(250)}
+              accessibilityRole="button"
+              accessibilityLabel="Raise water goal"
+              style={styles.stepCircle}
+            >
+              <Ionicons name="add" size={18} color={HEALTH_COLORS.primarySoftInk} />
+            </Pressable>
+          </View>
+        </HealthCard>
+
         {/* Hourly Strip (9 AM – 9 PM) + Switch */}
         <HealthCard style={{ gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
@@ -253,7 +285,7 @@ export default function DietWaterScreen() {
       <HealthBottomNav
         module="diet"
         active="water"
-        onFabPress={() => router.replace("/(drawer)/diet" as any)}
+        onFabPress={() => router.replace("/(drawer)/diet?add=1" as any)}
       />
     </View>
   );

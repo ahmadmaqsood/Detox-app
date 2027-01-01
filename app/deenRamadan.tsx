@@ -28,18 +28,21 @@ import {
 import { CrescentMoonSvg } from "@/components/spiritual/figures/RamadanSkyHero";
 import { MakeupFastModal } from "@/components/spiritual/modals/MakeupFastModal";
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { scheduleFor } from "@/lib/spiritual/deenDayRules";
 import {
-  computePrayerSchedule,
   computeRamadanTiming,
   formatDayMonth,
   formatTime12h,
   getNextWeekdayIso,
 } from "@/lib/spiritual/prayerMath";
 import { computeMakeupFastsSummary } from "@/lib/spiritual/spiritualCalculations";
+import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
+import { rebuildSpiritualNotifications } from "@/lib/spiritual/spiritualNotifications";
 import {
   getDeenSettings,
   getFastingState,
   getRamadanState,
+  toggleCompletedFastDate,
   toggleExcusedFastDate,
   togglePlannedFastDate,
   updateFastingState,
@@ -50,13 +53,18 @@ import {
 } from "@/lib/spiritual/spiritualTheme";
 import type { DeenSettings, FastingState, RamadanState } from "@/lib/spiritual/types";
 
+function rebuildReminders(): void {
+  void rebuildSpiritualNotifications();
+  void rebuildHealthNotifications();
+}
+
 export default function DeenRamadanFastingScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [settings, setSettings] = useState<DeenSettings | null>(null);
   const [fasting, setFasting] = useState<FastingState | null>(null);
   const [ramadan, setRamadan] = useState<RamadanState | null>(null);
-  const [makeupModal, setMakeupModal] = useState<"makeup" | "fidya" | null>(null);
+  const [makeupOpen, setMakeupOpen] = useState(false);
 
   const today = todayISO();
   const nextThursdayIso = useMemo(() => getNextWeekdayIso(today, 4), [today]);
@@ -80,14 +88,7 @@ export default function DeenRamadanFastingScreen() {
 
   const thursdaySchedule = useMemo(() => {
     if (!settings) return null;
-    return computePrayerSchedule({
-      isoDate: nextThursdayIso,
-      lat: settings.lat,
-      lng: settings.lng,
-      timezoneOffsetHours: settings.timezoneOffsetHours,
-      methodId: settings.calculationMethod,
-      asrJuristic: settings.asrJuristic,
-    });
+    return scheduleFor(settings, nextThursdayIso);
   }, [settings, nextThursdayIso]);
 
   const ramadanTiming = useMemo(() => {
@@ -110,10 +111,9 @@ export default function DeenRamadanFastingScreen() {
   const finishThursdaysIso =
     makeup.remaining > 0 ? addCalendarDays(nextThursdayIso, (makeup.remaining - 1) * 7) : null;
 
-  const inRamadan =
-    settings.ramadanModeEnabled ||
-    ramadan.moonConfirmed ||
-    ramadanTiming.isCurrentlyRamadan;
+  const inRamadan = ramadanTiming.isCurrentlyRamadan && !ramadan.finished;
+  const plannedToday = !inRamadan && fasting.plannedSunnahDates.includes(today);
+  const keptToday = fasting.completedFastDates.includes(today);
 
   const handleToggleSlot = async (idx: number) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -176,6 +176,38 @@ export default function DeenRamadanFastingScreen() {
           }
         />
 
+        {plannedToday ? (
+          <SpiritualCard style={styles.excuseCard}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>You planned to fast today</Text>
+              <Text style={styles.rowSub}>
+                {keptToday ? "Kept. May Allah accept it." : "Tap when you have kept it"}
+              </Text>
+            </View>
+            <Pressable
+              onPress={async () => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                setFasting(await toggleCompletedFastDate(today));
+              }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: keptToday }}
+              style={[
+                styles.excuseChip,
+                keptToday && { backgroundColor: SPIRITUAL_COLORS.emeraldTint },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.excuseChipText,
+                  keptToday && { color: SPIRITUAL_COLORS.emeraldDeepText },
+                ]}
+              >
+                {keptToday ? "Kept" : "I kept it"}
+              </Text>
+            </Pressable>
+          </SpiritualCard>
+        ) : null}
+
         {/* Fasts to Make Up Card */}
         <SpiritualCard style={styles.cardGap}>
           <View style={styles.rowBetween}>
@@ -183,7 +215,7 @@ export default function DeenRamadanFastingScreen() {
             <Pressable
               onPress={() => {
                 Haptics.selectionAsync().catch(() => {});
-                setMakeupModal("makeup");
+                setMakeupOpen(true);
               }}
               hitSlop={8}
             >
@@ -202,7 +234,7 @@ export default function DeenRamadanFastingScreen() {
           ) : (
             <>
               <View style={styles.slotsGrid}>
-                {Array.from({ length: Math.min(makeup.total, 12) }, (_, idx) => {
+                {Array.from({ length: makeup.total }, (_, idx) => {
                   const done = idx < makeup.done;
                   return (
                     <Pressable
@@ -243,6 +275,7 @@ export default function DeenRamadanFastingScreen() {
               onValueChange={async () => {
                 const updated = await togglePlannedFastDate(nextThursdayIso);
                 setFasting(updated);
+                rebuildReminders();
               }}
               accessibilityLabel="Fast this Thursday"
             />
@@ -306,7 +339,7 @@ export default function DeenRamadanFastingScreen() {
             color={SPIRITUAL_COLORS.emeraldDeepText}
           />
           <Text style={styles.syncText}>
-            On fasting days, Diet moves your meals to sehri and iftar, and Fitness moves your workout to after iftar.
+            On fasting days, food and water reminders stay quiet until iftar, and your sehri reminder rings before Fajr.
           </Text>
         </View>
 
@@ -315,7 +348,7 @@ export default function DeenRamadanFastingScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.rowTitle}>Can't fast that day?</Text>
             <Text style={styles.rowSub}>
-              Illness, travel or period. Your streak stays safe
+              Illness, travel or period. No reminder that day
             </Text>
           </View>
           <Pressable
@@ -323,11 +356,12 @@ export default function DeenRamadanFastingScreen() {
               Haptics.selectionAsync().catch(() => {});
               const updated = await toggleExcusedFastDate(nextThursdayIso);
               setFasting(updated);
+              rebuildReminders();
               const nowExcused = updated.excusedFastDates.includes(nextThursdayIso);
               Alert.alert(
                 nowExcused ? "Day marked excused" : "Excuse removed",
                 nowExcused
-                  ? `${formatDayMonth(nextThursdayIso)} is paused with zero streak penalty.`
+                  ? `${formatDayMonth(nextThursdayIso)} will have no sehri reminder.`
                   : `${formatDayMonth(nextThursdayIso)} excuse cleared.`,
               );
             }}
@@ -349,8 +383,7 @@ export default function DeenRamadanFastingScreen() {
       </ScrollView>
 
       <MakeupFastModal
-        visible={makeupModal !== null}
-        mode={makeupModal ?? "makeup"}
+        visible={makeupOpen}
         currentTotal={fasting.makeupTotal}
         currentDone={fasting.makeupDone}
         onSaveMakeup={async (total, done) => {
@@ -360,7 +393,7 @@ export default function DeenRamadanFastingScreen() {
           });
           setFasting(updated);
         }}
-        onClose={() => setMakeupModal(null)}
+        onClose={() => setMakeupOpen(false)}
       />
     </View>
   );

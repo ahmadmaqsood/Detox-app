@@ -1,4 +1,4 @@
-import Storage from "expo-sqlite/kv-store";
+import Storage from "@/lib/userScopedStorage";
 
 const KEY = "@detox_smart_notifications_enabled";
 

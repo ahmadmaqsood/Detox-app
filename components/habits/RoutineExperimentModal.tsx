@@ -1,9 +1,11 @@
+import { toLocalISO } from "@/lib/dateUtils";
 import { Button } from "@/components/Button";
 import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { Body, Caption, Heading } from "@/components/Typography";
 import { saveRoutineExperiment } from "@/lib/firestoreDatabase";
 import type { Habit, HabitDifficultyTier, RoutineExperiment, TimeSlot } from "@/lib/types";
 import { useAppTheme } from "@/theme";
+import { limeOn } from "@/theme/colors";
 import { radius, spacing } from "@/theme/spacing";
 import * as Haptics from "expo-haptics";
 import React, { useState } from "react";
@@ -75,7 +77,7 @@ export function RoutineExperimentModal({
   const [duration, setDuration] = useState<number>(14);
   const [saving, setSaving] = useState(false);
 
-  const neonLime = "#D4FE33";
+  const neonLime = limeOn(t.background);
 
   const handleStart = async () => {
     try {
@@ -97,7 +99,7 @@ export function RoutineExperimentModal({
         variantB = { label: labelB.trim() || "Evening Routine", timeSlot: "evening", difficulty: undefined };
       }
 
-      const today = new Date().toISOString().slice(0, 10);
+      const today = toLocalISO(new Date());
       const newExp: RoutineExperiment = {
         id: `exp_${habit.id}_${Date.now()}`,
         name,

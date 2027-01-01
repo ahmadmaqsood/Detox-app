@@ -6,6 +6,7 @@ import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 
+import { LightStatusBar } from "@/components/spiritual/LightStatusBar";
 import { todayISO } from "@/lib/dateUtils";
 import { sumSlotItems } from "@/lib/health/calculations";
 import {
@@ -57,6 +58,7 @@ export default function DietNudgesPreviewScreen() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + 8 }]}>
+      <LightStatusBar />
       <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} preserveAspectRatio="none">
         <Defs>
           <LinearGradient id="nudgeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -141,30 +143,30 @@ export default function DietNudgesPreviewScreen() {
           </View>
         </Animated.View>
 
-        {/* Card 3: Pre-Gym Reminder */}
+        {/* Card 3: Bedtime Notification */}
         <Animated.View entering={FadeInDown.delay(300).duration(380)} style={styles.notifCard}>
           <View style={styles.notifTop}>
             <View style={[styles.notifIcon, { backgroundColor: "#B7AEFF" }]}>
-              <Ionicons name="footsteps-outline" size={20} color={HEALTH_COLORS.ink} />
+              <Ionicons name="moon-outline" size={20} color={HEALTH_COLORS.ink} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.notifTitle}>Workout nudge</Text>
-              <Text style={styles.notifBody}>Ready for a session? Tap to start live tracking.</Text>
+              <Text style={styles.notifTitle}>Wind down for sleep</Text>
+              <Text style={styles.notifBody}>Aim for 7+ hours tonight. Tap before you sleep.</Text>
             </View>
-            <Text style={styles.notifTime}>in 3 h</Text>
+            <Text style={styles.notifTime}>tonight</Text>
           </View>
           <View style={styles.actionsRow}>
             <View style={[styles.btn, styles.btnWhite, { flex: 1 }]}>
-              <Text style={styles.btnWhiteText}>Remind me</Text>
+              <Text style={styles.btnWhiteText}>Going to sleep</Text>
             </View>
             <View style={[styles.btn, styles.btnDark, { flex: 1 }]}>
-              <Text style={styles.btnDarkText}>Not today</Text>
+              <Text style={styles.btnDarkText}>Later</Text>
             </View>
           </View>
         </Animated.View>
 
         <Text style={styles.note}>
-          Max 3 action buttons per notification respects Android limits. Water stops at goal; meals stop once logged/skipped.
+          This is how your alerts look. The buttons work on the real ones. Water alerts stop at your goal, meal alerts once you log or skip the meal.
         </Text>
       </ScrollView>
     </View>
@@ -172,7 +174,7 @@ export default function DietNudgesPreviewScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
+  root: { flex: 1, backgroundColor: "#0b0e1d" },
   topRow: {
     flexDirection: "row",
     alignItems: "center",

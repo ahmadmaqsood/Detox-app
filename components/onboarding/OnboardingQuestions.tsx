@@ -29,7 +29,7 @@ import type {
   DailyRoleId,
   HardTimeId,
   HeadClearerId,
-  OnboardingAnswers,
+  OnboardingDraft,
   OnboardingGoalId,
   OnboardingPlaceId,
   SportId,
@@ -119,8 +119,8 @@ const PLACE_ITEMS: Array<{
 
 export interface OnboardingQuestionsProps {
   questionIndex: 1 | 2 | 3 | 4 | 5;
-  answers: OnboardingAnswers;
-  onChange: (patch: Partial<OnboardingAnswers>) => void;
+  answers: OnboardingDraft;
+  onChange: (patch: Partial<OnboardingDraft>) => void;
   onBack: () => void;
   onNext: () => void;
   topInset: number;
@@ -146,8 +146,6 @@ export function OnboardingQuestions({
     const next = exists
       ? answers.goals.filter((g) => g !== id)
       : [...answers.goals, id];
-    // Keep at least one goal selected
-    if (next.length === 0) return;
     onChange({ goals: next });
   };
 
@@ -157,13 +155,20 @@ export function OnboardingQuestions({
     const next = exists
       ? answers.headClearers.filter((h) => h !== id)
       : [...answers.headClearers, id];
-    if (next.length === 0) return;
     const sportSelected = next.includes("sport");
     onChange({
       headClearers: next,
       favoriteSport: sportSelected ? answers.favoriteSport ?? "cricket" : null,
     });
   };
+
+  const answered = [
+    answers.goals.length > 0,
+    answers.dailyRole !== null,
+    answers.headClearers.length > 0,
+    answers.hardTime !== null,
+    answers.primaryPlace !== null,
+  ][questionIndex - 1];
 
   const renderCheckCircle = (selected: boolean) => (
     <View style={[styles.checkCircle, selected && styles.checkCircleSelected]}>
@@ -245,8 +250,9 @@ export function OnboardingQuestions({
     }
 
     if (questionIndex === 2) {
-      const roleTip =
-        ROLE_DISPLAY[answers.dailyRole]?.tip ?? ROLE_DISPLAY.student.tip;
+      const roleTip = answers.dailyRole
+        ? ROLE_DISPLAY[answers.dailyRole].tip
+        : null;
       return (
         <>
           <Text style={styles.title}>What fills your day?</Text>
@@ -283,10 +289,12 @@ export function OnboardingQuestions({
             })}
           </View>
 
-          <View style={styles.mintTipBanner}>
-            <Ionicons name="timer-outline" size={18} color={MINT_BANNER_TEXT} />
-            <Text style={styles.mintTipText}>{roleTip}</Text>
-          </View>
+          {roleTip ? (
+            <View style={styles.mintTipBanner}>
+              <Ionicons name="timer-outline" size={18} color={MINT_BANNER_TEXT} />
+              <Text style={styles.mintTipText}>{roleTip}</Text>
+            </View>
+          ) : null}
         </>
       );
     }
@@ -368,7 +376,7 @@ export function OnboardingQuestions({
 
     if (questionIndex === 4) {
       const hardMeta =
-        HARD_TIME_CONFIG[answers.hardTime] ?? HARD_TIME_CONFIG.after_midnight;
+        HARD_TIME_CONFIG[answers.hardTime ?? "after_midnight"];
       return (
         <>
           <Text style={styles.title}>When is it hardest?</Text>
@@ -509,13 +517,22 @@ export function OnboardingQuestions({
             tapHaptic();
             onNext();
           }}
+          disabled={!answered}
+          accessibilityState={{ disabled: !answered }}
           style={({ pressed }) => [
             styles.mintBtn,
+            !answered && { opacity: 0.45 },
             pressed && { opacity: 0.9, transform: [{ scale: 0.99 }] },
           ]}
         >
           <Text style={styles.mintBtnText}>
-            {questionIndex === 5 ? "Build my first day" : "Next"}
+            {!answered
+              ? questionIndex === 1 || questionIndex === 3
+                ? "Pick at least one"
+                : "Pick one"
+              : questionIndex === 5
+                ? "Build my first day"
+                : "Next"}
           </Text>
         </Pressable>
       </View>

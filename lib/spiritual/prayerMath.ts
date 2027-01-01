@@ -4,7 +4,7 @@
  */
 
 import { addCalendarDays } from "@/lib/dateUtils";
-import { findMethodById } from "./spiritualCatalog";
+import { CITIES_CATALOG, findMethodById } from "./spiritualCatalog";
 import type {
   ActivePrayerWindow,
   AsrJuristic,
@@ -91,10 +91,8 @@ function asrTime(factor: 1 | 2, lat: number, decl: number, midDay: number): numb
 
 function hoursToDate(isoDate: string, hoursFloat: number): Date {
   const [y, m, d] = isoDate.split("-").map(Number);
-  const totalMinutes = Math.round(fixHour(hoursFloat) * 60);
-  const h = Math.floor(totalMinutes / 60) % 24;
-  const min = totalMinutes % 60;
-  return new Date(y, m - 1, d, h, min, 0, 0);
+  // Isha can fall after midnight; it then belongs to the next calendar day
+  return new Date(y, m - 1, d, 0, Math.round(hoursFloat * 60), 0, 0);
 }
 
 export function formatTime12h(date: Date): string {
@@ -111,6 +109,35 @@ export function formatTimeShort(date: Date): string {
   return `${h}:${min}`;
 }
 
+const offsetCache = new Map<string, number>();
+
+/** The city's clock on that day, so summer time is followed. `fallback` covers unknown places. */
+function utcOffsetHours(lat: number, lng: number, isoDate: string, fallback: number): number {
+  const timeZone = CITIES_CATALOG.find((c) => c.lat === lat && c.lng === lng)?.timeZone;
+  if (!timeZone) return fallback;
+  const cacheKey = `${timeZone}_${isoDate}`;
+  const cached = offsetCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  let offset = fallback;
+  try {
+    const [y, m, d] = isoDate.split("-").map(Number);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      hour12: false,
+    }).formatToParts(new Date(Date.UTC(y, m - 1, d, 12)));
+    const part = (type: string) => Number(parts.find((x) => x.type === type)?.value);
+    const hours = (part("day") - d) * 24 + (part("hour") % 24) + part("minute") / 60 - 12;
+    if (Number.isFinite(hours) && Math.abs(hours) <= 14) offset = hours;
+  } catch {
+    // no time zone data on this phone: keep the standard offset
+  }
+  offsetCache.set(cacheKey, offset);
+  return offset;
+}
+
 /**
  * Computes accurate local prayer times for any date, coordinates, calculation method, and Asr juristic setting.
  */
@@ -121,33 +148,49 @@ export function computePrayerSchedule(params: {
   timezoneOffsetHours: number;
   methodId: CalculationMethodId;
   asrJuristic: AsrJuristic;
+  /** Minutes to add to each prayer, to match the user's masjid. */
+  adjustMin?: Partial<Record<PrayerName, number>>;
 }): PrayerSchedule {
-  const { isoDate, lat, lng, timezoneOffsetHours, methodId, asrJuristic } = params;
+  const { isoDate, lat, lng, methodId, asrJuristic } = params;
+  const offsetHours = utcOffsetHours(lat, lng, isoDate, params.timezoneOffsetHours);
   const [y, m, d] = isoDate.split("-").map(Number);
   const method = findMethodById(methodId);
 
   const jd = julianDate(y, m, d) - lng / (15 * 24);
   const { decl, eqt } = sunPosition(jd + 0.5);
-  const midDay = fixHour(12 - eqt) + timezoneOffsetHours - lng / 15;
+  const midDay = fixHour(12 - eqt) + offsetHours - lng / 15;
 
   const sunriseAngle = 0.833;
-  const fajrH = sunAngleTime(method.fajrAngle, lat, decl, midDay, "ccw");
+  const rawFajrH = sunAngleTime(method.fajrAngle, lat, decl, midDay, "ccw");
   const sunriseH = sunAngleTime(sunriseAngle, lat, decl, midDay, "ccw");
   const dhuhrH = midDay + 2 / 60; // 2-minute zenith precaution
   const asrFactor: 1 | 2 = asrJuristic === "hanafi" ? 2 : 1;
   const asrH = asrTime(asrFactor, lat, decl, midDay);
-  const maghribH = sunAngleTime(sunriseAngle, lat, decl, midDay, "cw") + 1 / 60;
+  const maghribH = method.maghribAngle
+    ? sunAngleTime(method.maghribAngle, lat, decl, midDay, "cw")
+    : sunAngleTime(sunriseAngle, lat, decl, midDay, "cw") + 1 / 60;
+  // Far north the summer sky never gets fully dark: Fajr and Isha then use a seventh of the night
+  const nightShare =
+    Math.abs(lat) > 48
+      ? (24 - (sunAngleTime(sunriseAngle, lat, decl, midDay, "cw") - sunriseH)) / 7
+      : 12;
+  const fajrH = Math.max(rawFajrH, sunriseH - nightShare);
   const ishaH =
     method.ishaAngle > 0
-      ? sunAngleTime(method.ishaAngle, lat, decl, midDay, "cw")
+      ? Math.min(
+          sunAngleTime(method.ishaAngle, lat, decl, midDay, "cw"),
+          maghribH + nightShare,
+        )
       : maghribH + (method.ishaIntervalMin ?? 90) / 60;
 
+  const timeOf = (prayer: PrayerName, hours: number) =>
+    hoursToDate(isoDate, hours + (params.adjustMin?.[prayer] ?? 0) / 60);
   const times: Record<PrayerName, Date> = {
-    fajr: hoursToDate(isoDate, fajrH),
-    dhuhr: hoursToDate(isoDate, dhuhrH),
-    asr: hoursToDate(isoDate, asrH),
-    maghrib: hoursToDate(isoDate, maghribH),
-    isha: hoursToDate(isoDate, ishaH),
+    fajr: timeOf("fajr", fajrH),
+    dhuhr: timeOf("dhuhr", dhuhrH),
+    asr: timeOf("asr", asrH),
+    maghrib: timeOf("maghrib", maghribH),
+    isha: timeOf("isha", ishaH),
   };
   const sunrise = hoursToDate(isoDate, sunriseH);
 
@@ -171,6 +214,13 @@ export function computePrayerSchedule(params: {
     },
     sunriseFormatted: formatTime12h(sunrise),
   };
+}
+
+/** Which day's prayers `now` belongs to: until Fajr it is still last night's Isha. */
+export function prayerDayIso(schedule: PrayerSchedule, now: Date = new Date()): string {
+  return now.getTime() < schedule.times.fajr.getTime()
+    ? addCalendarDays(schedule.date, -1)
+    : schedule.date;
 }
 
 /**
@@ -296,6 +346,14 @@ export function getActivePrayerWindow(
 
 // ─── Qibla Bearing & Haversine Distance ───────────────────────
 
+/**
+ * Where the top of a flat phone points (0..360 clockwise from true north), from the
+ * magnetometer. `declination` is how far magnetic north is east of true north there.
+ */
+export function compassHeading(x: number, y: number, declination = 0): number {
+  return fixAngle(Math.atan2(-x, y) * RAD2DEG + declination);
+}
+
 export interface QiblaInfo {
   bearingDeg: number; // 0..360 clockwise from North
   cardinal: string; // e.g. "west", "south-west"
@@ -415,12 +473,14 @@ export function computeRamadanTiming(
 ): RamadanTimingInfo {
   const hijriToday = gregorianToHijri(todayDateIso, hijriOffsetDays);
 
+  let confirmedJustEnded = false;
+
   if (confirmedStartIso) {
     const [sy, sm, sd] = confirmedStartIso.split("-").map(Number);
     const [ty, tm, td] = todayDateIso.split("-").map(Number);
     const startMs = new Date(sy, sm - 1, sd).getTime();
     const todayMs = new Date(ty, tm - 1, td).getTime();
-    const diffDays = Math.floor((todayMs - startMs) / 86400000);
+    const diffDays = Math.round((todayMs - startMs) / 86400000);
     if (diffDays >= 0 && diffDays < 30) {
       return {
         isCurrentlyRamadan: true,
@@ -431,9 +491,22 @@ export function computeRamadanTiming(
         expectedEidIso: addCalendarDays(confirmedStartIso, 30),
       };
     }
+    if (diffDays < 0 && diffDays >= -3) {
+      // The moon was sighted this evening: the first fast is tomorrow
+      return {
+        isCurrentlyRamadan: false,
+        currentRamadanDay: 0,
+        daysUntilRamadan: -diffDays,
+        targetHijriYear: gregorianToHijri(addCalendarDays(confirmedStartIso, 5), hijriOffsetDays).year,
+        expectedStartIso: confirmedStartIso,
+        expectedEidIso: addCalendarDays(confirmedStartIso, 30),
+      };
+    }
+    // The confirmed month is over, even if the calendar is a day behind
+    confirmedJustEnded = diffDays >= 30 && diffDays < 60;
   }
 
-  if (hijriToday.month === 9) {
+  if (hijriToday.month === 9 && !confirmedJustEnded) {
     const startIso = addCalendarDays(todayDateIso, -(hijriToday.day - 1));
     return {
       isCurrentlyRamadan: true,
@@ -471,6 +544,45 @@ export function computeRamadanTiming(
     expectedStartIso: fallbackStart,
     expectedEidIso: addCalendarDays(fallbackStart, 30),
   };
+}
+
+/** The Hijri year whose Ramadan we are tracking. It stays on the past one until Dhu al-Hijjah. */
+export function ramadanSeasonYear(todayDateIso: string): number {
+  const h = gregorianToHijri(todayDateIso);
+  return h.month === 12 ? h.year + 1 : h.year;
+}
+
+/**
+ * Like `computeRamadanTiming`, but in the weeks after Eid it keeps the Ramadan that just
+ * ended, for the screens that look back (30 fasts, Eid, Shawwal).
+ */
+export function ramadanSeason(
+  todayDateIso: string,
+  hijriOffsetDays: number = 0,
+  confirmedStartIso: string | null = null,
+): RamadanTimingInfo {
+  const timing = computeRamadanTiming(todayDateIso, hijriOffsetDays, confirmedStartIso);
+  if (timing.isCurrentlyRamadan) return timing;
+  const back = (startIso: string): RamadanTimingInfo => ({
+    ...timing,
+    expectedStartIso: startIso,
+    expectedEidIso: addCalendarDays(startIso, 30),
+  });
+  if (
+    confirmedStartIso &&
+    confirmedStartIso <= todayDateIso &&
+    confirmedStartIso > addCalendarDays(todayDateIso, -89)
+  ) {
+    return back(confirmedStartIso);
+  }
+  const { month } = gregorianToHijri(todayDateIso, hijriOffsetDays);
+  if (month !== 10 && month !== 11) return timing;
+  for (let ago = 29; ago < 95; ago++) {
+    const day = addCalendarDays(todayDateIso, -ago);
+    const h = gregorianToHijri(day, hijriOffsetDays);
+    if (h.month === 9 && h.day === 1) return back(day);
+  }
+  return timing;
 }
 
 /**

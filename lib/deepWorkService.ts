@@ -1,4 +1,4 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { UserAsyncStorage as AsyncStorage } from "@/lib/userScopedStorage";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 import { todayISO } from "@/lib/dateUtils";
@@ -128,6 +128,7 @@ export async function scheduleFocusCompleteNotification(
         body: `You crushed ${durationMinutes} minutes of focus on "${taskTitle}". Great job!`,
         sound: true,
         priority: Notifications.AndroidNotificationPriority.HIGH,
+        data: { keep: true, route: "/(drawer)/focusMode" },
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,

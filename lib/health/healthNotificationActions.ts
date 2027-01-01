@@ -3,14 +3,31 @@ import type { Router } from "expo-router";
 import { Platform } from "react-native";
 
 import { todayISO } from "@/lib/dateUtils";
-import { computeItemMacros, sumMealTotals } from "./calculations";
 import { HEALTH_CHANNELS, rebuildHealthNotifications } from "./healthNotifications";
 import {
   addWaterLog,
   getMealSlots,
-  makeId,
-  saveMealRecord,
 } from "./healthStorage";
+import { logPlannedMeal } from "./plannedMeal";
+
+/** A cold-start tap can be reported twice (listener + last response); handle it once. */
+let lastHandledResponse: string | null = null;
+
+/** "Later" on an alert: the same alert again after some minutes. */
+async function remindAgain(
+  minutes: number,
+  channelId: string,
+  content: Notifications.NotificationContentInput,
+) {
+  await Notifications.scheduleNotificationAsync({
+    content,
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      date: new Date(Date.now() + minutes * 60_000),
+      channelId: Platform.OS === "android" ? channelId : undefined,
+    },
+  }).catch((e) => console.warn("Reminding again failed:", e));
+}
 
 /**
  * Handles interactive notification action buttons (max 3 per notification on Android)
@@ -19,8 +36,12 @@ import {
 export function registerHealthNotificationListener(router: Router): () => void {
   if (Platform.OS === "web") return () => {};
 
-  const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+  const handle = (response: Notifications.NotificationResponse) => {
     void (async () => {
+      const responseKey = `${response.notification.request.identifier}|${response.notification.date}|${response.actionIdentifier}`;
+      if (responseKey === lastHandledResponse) return;
+      lastHandledResponse = responseKey;
+
       const actionId = response.actionIdentifier;
       const data = (response.notification.request.content.data ?? {}) as Record<string, any>;
       const screen = String(data.screen ?? "");
@@ -42,81 +63,43 @@ export function registerHealthNotificationListener(router: Router): () => void {
       if (actionId === "meal_ate" && slotId) {
         const slots = await getMealSlots();
         const slot = slots.find((s) => s.id === slotId);
-        if (slot) {
-          const nowIso = new Date().toISOString();
-          const items = slot.items.map((it) => {
-            const m = computeItemMacros(
-              {
-                kcal: it.kcalPer100g,
-                protein: it.proteinPer100g,
-                carbs: it.carbsPer100g,
-                fat: it.fatPer100g,
-              },
-              it.grams,
-            );
-            return {
-              id: makeId("mi"),
-              foodId: it.foodId,
-              name: it.name,
-              grams: it.grams,
-              ...m,
-              kcalPer100g: it.kcalPer100g,
-              proteinPer100g: it.proteinPer100g,
-              carbsPer100g: it.carbsPer100g,
-              fatPer100g: it.fatPer100g,
-              isEstimate: false,
-            };
-          });
-          const tot = sumMealTotals(items);
-          await saveMealRecord({
-            id: makeId("meal"),
-            slotId: slot.id,
-            slotName: slot.name,
-            title: slot.items.map((i) => i.name).slice(0, 2).join(" & ") || slot.name,
-            eatenAt: nowIso,
-            localDate: todayISO(),
-            source: "plan",
-            status: "eaten",
-            kcal: tot.kcal,
-            proteinG: tot.proteinG,
-            carbsG: tot.carbsG,
-            fatG: tot.fatG,
-            items,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          });
+        // A meal time without foods has nothing to log yet
+        if (slot && slot.items.length === 0) router.push("/(drawer)/diet" as any);
+        else if (slot) {
+          await logPlannedMeal(slot);
           await rebuildHealthNotifications();
         }
         return;
       }
       if (actionId === "meal_snooze" && slotId) {
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: "Meal reminder",
-            body: "Snoozed 15 minutes — tap to log or skip.",
-            sound: true,
-            categoryIdentifier: "meal_alarm",
-            data: { screen: "mealAlarm", slotId },
-          },
-          trigger: {
-            type: Notifications.SchedulableTriggerInputTypes.DATE,
-            date: new Date(Date.now() + 15 * 60_000),
-            channelId: Platform.OS === "android" ? HEALTH_CHANNELS.meals : undefined,
-          },
-        }).catch(() => {});
+        await remindAgain(15, HEALTH_CHANNELS.meals, {
+          title: "Meal reminder",
+          body: "Your 15 minutes are over. Tap to log or skip.",
+          sound: true,
+          categoryIdentifier: "meal_alarm",
+          data: { screen: "mealAlarm", slotId, keep: true },
+        });
         return;
       }
       if (actionId === "meal_other") {
-        router.push("/(drawer)/diet" as any);
+        router.push(`/(drawer)/diet?add=${slotId ?? 1}` as any);
         return;
       }
 
       // Sleep actions
       if (actionId === "sleep_start" || actionId === "sleep_awake") {
-        router.push("/fitSleep" as any);
+        router.push((actionId === "sleep_awake" ? "/fitSleep?awake=1" : "/fitSleep") as any);
         return;
       }
       if (actionId === "sleep_later" || actionId === "sleep_snooze") {
+        const { title, body, categoryIdentifier } = response.notification.request.content;
+        await remindAgain(actionId === "sleep_snooze" ? 10 : 30, HEALTH_CHANNELS.sleep, {
+          title,
+          body,
+          categoryIdentifier: categoryIdentifier ?? undefined,
+          // Without its tag, so the next rebuild leaves it alone
+          data: { screen, keep: true },
+        });
         return;
       }
 
@@ -126,17 +109,39 @@ export function registerHealthNotificationListener(router: Router): () => void {
       } else if (screen === "water") {
         router.push("/dietWater" as any);
       } else if (screen === "sleepNight" || screen === "sleepMorning") {
-        router.push("/fitSleep" as any);
+        router.push((screen === "sleepMorning" ? "/fitSleep?awake=1" : "/fitSleep") as any);
       } else if (screen === "weight") {
         router.push("/fitWeight" as any);
       } else if (screen === "coachReport") {
         router.push("/healthCoachReport" as any);
       } else if (screen === "diet") {
         router.push("/(drawer)/diet" as any);
+      } else if (typeof data.route === "string" && data.route.startsWith("/")) {
+        router.push(data.route as any);
       }
     })();
+  };
+
+  const sub = Notifications.addNotificationResponseReceivedListener(handle);
+
+  // The fasting siren with the app open: its screen rings instead of the notification
+  const received = Notifications.addNotificationReceivedListener((notification) => {
+    const data = notification.request.content.data ?? {};
+    if (data.siren === true && typeof data.route === "string") {
+      router.push(`${data.route}&ring=1` as any);
+    }
   });
 
-  return () => sub.remove();
+  // The tap that opened a closed app can arrive before this listener exists.
+  const launchResponse = Notifications.getLastNotificationResponse();
+  if (launchResponse) {
+    Notifications.clearLastNotificationResponse();
+    handle(launchResponse);
+  }
+
+  return () => {
+    sub.remove();
+    received.remove();
+  };
 }
 

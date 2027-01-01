@@ -1,790 +1,827 @@
-import { HabitIconView } from '@/components/HabitIconView';
-import { HabitLoader } from '@/components/HabitLoader';
-import { PlatformSymbol } from '@/components/PlatformSymbol';
-import * as Haptics from 'expo-haptics';
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+/**
+ * Habit Detail Screen — Redesigned to match exact modern layout (Dark & Light aware):
+ * - Header: Back < | Habit Name | Edit pencil
+ * - Quick horizontal habit switcher strip
+ * - Hero Violet Streak Card ("Streak now", Best, This month %, "Mark today as done")
+ * - Interactive Monthly Calendar Card (Done / Missed / Today / Day off)
+ * - Today Status Card ("Today: still open" / "Today: done" + Reminder time)
+ * - "Where you did it" per-place horizontal progress bars (Home, Hostel, Office, Travel)
+ * - Routine Anchor & Reminder Card
+ */
+
+import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import React, { useCallback, useMemo, useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   View,
-} from 'react-native';
-import Animated, {
-  FadeIn,
-  FadeInDown,
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from 'react-native-reanimated';
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
-import { HabitEffectivenessCard } from '@/components/habits/HabitEffectivenessCard';
-import { HabitLifecycleCard } from '@/components/habits/HabitLifecycleCard';
-import { RoutineExperimentCard } from '@/components/habits/RoutineExperimentCard';
-import { RoutineExperimentModal } from '@/components/habits/RoutineExperimentModal';
-import { Body, Caption, Heading } from '@/components/Typography';
+import { HabitIconView } from "@/components/HabitIconView";
+import { HabitLoader } from "@/components/HabitLoader";
+import {
+  HabitMonthCalendar,
+  type HabitHistoryPoint,
+} from "@/components/habits/HabitMonthCalendar";
+import { todayISO } from "@/lib/dateUtils";
 import {
   deleteHabit,
+  getAllHabits,
   getHabitById,
-  getHabitCompletionRate,
   getHabitHistory,
   getLongestStreak,
-  getRecentDailyEntries,
-  getRoutineExperiments,
   getStreak,
+  setHabitSteps,
 } from "@/lib/firestoreDatabase";
-import type {
-  DailyProgressEntry,
-  Habit,
-  HabitDifficultyTier,
-  LifeArea,
-  RoutineExperiment,
-  TimeSlot,
-} from '@/lib/types';
-import { parseHabitIcon } from '@/lib/types';
-import { useAppTheme } from '@/theme';
-import { radius, spacing } from '@/theme/spacing';
+import { noticeSavedLater } from "@/lib/savedLater";
+import type { Habit, Mode, TimeSlot } from "@/lib/types";
+import { parseHabitIcon } from "@/lib/types";
+import { SPIRITUAL_CARD_SHADOW } from "@/lib/spiritual/spiritualTheme";
+import { useAppearance } from "@/store/AppearanceContext";
 
-// ─── Catalogs ──────────────────────────────────────────────────
+const VIOLET_DARK = "#6A62F6";
+const VIOLET_LIGHT = "#4F3FF0";
 
-const TIME_SLOT_OPTIONS: { label: string; value: TimeSlot }[] = [
-  { label: '🌅 Morning', value: 'morning' },
-  { label: '☀️ Afternoon', value: 'afternoon' },
-  { label: '🌙 Evening', value: 'evening' },
-  { label: '✨ Night', value: 'night' },
-  { label: '⚡ Anytime', value: 'anytime' },
+const PLACE_ORDER: Array<{ mode: Mode; label: string }> = [
+  { mode: "home", label: "Home" },
+  { mode: "hostel", label: "Hostel" },
+  { mode: "office", label: "Office" },
+  { mode: "travel", label: "Travel" },
 ];
 
-const LIFE_AREA_OPTIONS: { label: string; value: LifeArea }[] = [
-  { label: 'Spiritual', value: 'spiritual' },
-  { label: 'Physical', value: 'physical' },
-  { label: 'Mental', value: 'mental' },
-  { label: 'Work', value: 'work' },
-  { label: 'Walk', value: 'walk' },
-  { label: 'Learning', value: 'learning' },
-  { label: 'Cold Shower', value: 'cold_shower' },
-  { label: 'Reading', value: 'reading' },
-  { label: 'Meditation', value: 'meditation' },
-  { label: 'Stretching', value: 'stretching' },
-  { label: 'Food', value: 'food' },
-];
-
-function lifeAreaLabel(area: LifeArea): string {
-  return LIFE_AREA_OPTIONS.find((o) => o.value === area)?.label ?? area;
+function reminderLabelForSlot(slot?: TimeSlot): string {
+  switch (slot) {
+    case "morning":
+      return "7:30 AM";
+    case "afternoon":
+      return "2:00 PM";
+    case "evening":
+      return "6:30 PM";
+    case "night":
+      return "9:00 PM";
+    default:
+      return "9:00 PM";
+  }
 }
 
-function formatDate(iso: string): string {
-  const d = new Date(iso + 'T00:00:00');
-  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+function routineAnchorLabel(habit: Habit): string {
+  if (habit.stackAnchorName?.trim()) {
+    const raw = habit.stackAnchorName.trim();
+    return /^(after|before)\b/i.test(raw) ? raw : `After ${raw}`;
+  }
+  switch (habit.timeSlot) {
+    case "morning":
+      return "After Fajr / Morning";
+    case "afternoon":
+      return "After Dhuhr / Afternoon";
+    case "evening":
+      return "After Maghrib / Evening";
+    case "night":
+      return "After Isha prayer";
+    default:
+      return "Anytime in your day";
+  }
 }
-
-function dayLabel(iso: string): string {
-  const today = new Date().toISOString().slice(0, 10);
-  if (iso === today) return 'Today';
-  const yesterday = new Date();
-  yesterday.setDate(yesterday.getDate() - 1);
-  if (iso === yesterday.toISOString().slice(0, 10)) return 'Yesterday';
-  return formatDate(iso);
-}
-
-// ────────────────────────────────────────────────────────────────
 
 export default function HabitDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const t = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const { scheme } = useAppearance();
+  const isDark = scheme === "dark";
 
+  const [activeId, setActiveId] = useState<number | null>(
+    id ? Number(id) : null,
+  );
+  const [allHabits, setAllHabits] = useState<Habit[]>([]);
   const [habit, setHabit] = useState<Habit | null>(null);
   const [streak, setStreak] = useState(0);
-  const [longestStreak, setLongestStreak] = useState(0);
-  const [completion, setCompletion] = useState(0);
-  const [history, setHistory] = useState<{ date: string; completed: number; completedTier?: HabitDifficultyTier }[]>([]);
+  const [bestStreak, setBestStreak] = useState(0);
+  const [history, setHistory] = useState<HabitHistoryPoint[]>([]);
+  const [placeCounts, setPlaceCounts] = useState<Record<Mode, number>>({
+    home: 0,
+    hostel: 0,
+    office: 0,
+    travel: 0,
+  });
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  // Routine experiment state
-  const [experiment, setExperiment] = useState<RoutineExperiment | null>(null);
-  const [recentEntries, setRecentEntries] = useState<DailyProgressEntry[]>([]);
-  const [showExperimentModal, setShowExperimentModal] = useState(false);
-
+  const [togglingToday, setTogglingToday] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const habitId = id ? Number(id) : null;
+  const now = new Date();
+  const [calYear, setCalYear] = useState(now.getFullYear());
+  const [calMonth, setCalMonth] = useState(now.getMonth());
 
   const loadData = useCallback(async () => {
-    if (!habitId) {
+    if (!activeId) {
       setLoading(false);
-      setLoadError("Invalid habit ID");
       return;
     }
     setLoading(true);
-    setLoadError(null);
     try {
-      const [h, s, ls, pct, hist, exps, entries] = await Promise.all([
-        getHabitById(habitId),
-        getStreak(habitId).catch(() => 0),
-        getLongestStreak(habitId).catch(() => 0),
-        getHabitCompletionRate(habitId).catch(() => 0),
-        getHabitHistory(habitId, 30).catch(() => []),
-        getRoutineExperiments().catch(() => []),
-        getRecentDailyEntries(30).catch(() => []),
+      const [h, habitsList, s, best, hist] = await Promise.all([
+        getHabitById(activeId),
+        getAllHabits().catch(() => []),
+        getStreak(activeId).catch(() => 0),
+        getLongestStreak(activeId).catch(() => 0),
+        getHabitHistory(activeId, 120).catch(() => []),
       ]);
+
+      setAllHabits(habitsList);
       if (h) {
         setHabit(h);
         setStreak(s);
-        setLongestStreak(ls);
-        setCompletion(pct);
+        setBestStreak(Math.max(best, s));
         setHistory(hist);
-        setRecentEntries(entries);
 
-        const activeOrRecent =
-          exps.find((e) => e.habitId === habitId && e.status === 'active') ??
-          exps.find((e) => e.habitId === habitId);
-        setExperiment(activeOrRecent ?? null);
+        // Compute per-place completed day counts across matching habits (same name)
+        const matchingByName = habitsList.filter(
+          (item) =>
+            item.name.trim().toLowerCase() === h.name.trim().toLowerCase(),
+        );
+        const counts: Record<Mode, number> = {
+          home: 0,
+          hostel: 0,
+          office: 0,
+          travel: 0,
+        };
+        const currentDoneTotal = hist.filter((pt) => pt.completed > 0).length;
+        counts[h.mode] = currentDoneTotal;
+
+        const siblingModes = matchingByName.filter((m) => m.id !== h.id);
+        if (siblingModes.length > 0) {
+          const siblingHistories = await Promise.all(
+            siblingModes.map((sib) =>
+              getHabitHistory(sib.id, 120)
+                .then((list) => ({
+                  mode: sib.mode,
+                  done: list.filter((pt) => pt.completed > 0).length,
+                }))
+                .catch(() => ({ mode: sib.mode, done: 0 })),
+            ),
+          );
+          for (const sh of siblingHistories) {
+            counts[sh.mode] = (counts[sh.mode] ?? 0) + sh.done;
+          }
+        }
+        setPlaceCounts(counts);
       } else {
-        setLoadError("Habit not found");
+        setHabit(null);
       }
     } catch (err) {
-      console.error("Failed to load habit details:", err);
-      setLoadError("Could not load habit details");
+      console.warn("HabitDetail load error:", err);
     } finally {
       setLoading(false);
     }
-  }, [habitId]);
+  }, [activeId]);
 
   useFocusEffect(
     useCallback(() => {
-      loadData();
-    }, [loadData])
+      void loadData();
+    }, [loadData]),
   );
 
-  const handleDelete = () => {
-    if (!habitId || deleting) return;
-    Alert.alert('Delete Habit', 'This will permanently remove this habit and all its history.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            setDeleting(true);
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-            await deleteHabit(habitId);
-            router.back();
-          } catch (err) {
-            console.error("Failed to delete habit:", err);
-            Alert.alert("Error", "Could not delete habit. Please try again.");
-            setDeleting(false);
-          }
-        },
-      },
-    ]);
+  const today = todayISO();
+  const isDoneToday = useMemo(
+    () => history.some((pt) => pt.date === today && pt.completed > 0),
+    [history, today],
+  );
+
+  const monthPct = useMemo(() => {
+    const prefix = `${calYear}-${String(calMonth + 1).padStart(2, "0")}-`;
+    const inMonth = history.filter((pt) => pt.date.startsWith(prefix));
+    const done = inMonth.filter((pt) => pt.completed > 0).length;
+    const isCurrentMonth =
+      calYear === now.getFullYear() && calMonth === now.getMonth();
+    const denom = isCurrentMonth
+      ? Math.max(1, now.getDate())
+      : Math.max(1, new Date(calYear, calMonth + 1, 0).getDate());
+    return Math.min(100, Math.round((done / denom) * 100));
+  }, [history, calYear, calMonth, now]);
+
+  const handleToggleToday = async () => {
+    if (!habit || togglingToday) return;
+    setTogglingToday(true);
+    try {
+      const target = Math.max(1, habit.targetPerDay ?? 1);
+      const nextSteps = isDoneToday ? 0 : target;
+      Haptics.notificationAsync(
+        nextSteps > 0
+          ? Haptics.NotificationFeedbackType.Success
+          : Haptics.NotificationFeedbackType.Warning,
+      ).catch(() => {});
+      await setHabitSteps(habit.id, today, habit.mode, () => ({ steps: nextSteps }));
+      await loadData();
+    } catch (err) {
+      if (!noticeSavedLater(err)) {
+        Alert.alert("Could not update", "Please try again in a moment.");
+      }
+    } finally {
+      setTogglingToday(false);
+    }
   };
+
+  const handleDelete = () => {
+    if (!habit || deleting) return;
+    Alert.alert(
+      "Delete Habit",
+      "This removes the habit from your lists. Days you already completed still count.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              setDeleting(true);
+              Haptics.notificationAsync(
+                Haptics.NotificationFeedbackType.Warning,
+              ).catch(() => {});
+              await deleteHabit(habit.id);
+              router.back();
+            } catch (err) {
+              if (noticeSavedLater(err)) {
+                router.back();
+                return;
+              }
+              Alert.alert("Error", "Could not delete habit.");
+              setDeleting(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const canGoNextMonth =
+    calYear < now.getFullYear() ||
+    (calYear === now.getFullYear() && calMonth < now.getMonth());
+
+  const violet = isDark ? VIOLET_DARK : VIOLET_LIGHT;
+  const bg = isDark ? "#0D0F1C" : "#F1F3F8";
+  const cardBg = isDark ? "#171A2B" : "#FFFFFF";
+  const iconCircleBg = isDark ? "#1F2337" : "#FFFFFF";
+  const textPrimary = isDark ? "#F8FAFC" : "#0F172A";
+  const textMuted = isDark ? "#94A3B8" : "#64748B";
+  const divider = isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0";
+  const lightShadow = isDark ? undefined : SPIRITUAL_CARD_SHADOW;
 
   if (loading && !habit) {
     return (
-      <View style={[styles.centered, { backgroundColor: t.background }]}>
-        <HabitLoader size={124} />
-      </View>
+      <>
+        <Stack.Screen options={{ headerShown: false }} />
+        <View style={[styles.centered, { backgroundColor: bg }]}>
+          <HabitLoader size={120} />
+        </View>
+      </>
     );
   }
 
   if (!habit) {
     return (
-      <View style={[styles.centered, { backgroundColor: t.background, padding: spacing.xl }]}>
-        <Heading variant="title2" color={t.textPrimary} style={{ marginBottom: spacing.sm, textAlign: 'center' }}>
-          Habit Not Found
-        </Heading>
-        <Body variant="body" color={t.textMuted} style={{ textAlign: 'center', marginBottom: spacing.xl }}>
-          {loadError || 'This habit could not be loaded.'}
-        </Body>
-        <Button variant="primary" title="Go Back" onPress={() => router.back()} />
-      </View>
+      <>
+        <Stack.Screen options={{ headerShown: false }} />
+        <View style={[styles.centered, { backgroundColor: bg, padding: 24 }]}>
+          <Text style={[styles.notFoundTitle, { color: textPrimary }]}>
+            Habit not found
+          </Text>
+          <Pressable
+            onPress={() => router.back()}
+            style={[styles.goBackBtn, { backgroundColor: violet }]}
+          >
+            <Text style={styles.goBackText}>Go back</Text>
+          </Pressable>
+        </View>
+      </>
     );
   }
 
-  const parsedIcon = parseHabitIcon(habit.icon);
-  const dayGrid = buildDayGrid(history);
+  const maxPlaceCount = Math.max(
+    1,
+    ...PLACE_ORDER.map((p) => placeCounts[p.mode] ?? 0),
+  );
+  const reminderTime = reminderLabelForSlot(habit.timeSlot);
 
   return (
     <>
-      <Stack.Screen
-        options={{
-          title: habit.name,
-          headerRight: () => (
-            <Pressable
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                router.push({
-                  pathname: '/addHabit',
-                  params: { editId: String(habitId) },
-                });
-              }}
-              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-              style={styles.headerEditBtn}
+      <Stack.Screen options={{ headerShown: false }} />
+      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
+
+      <View style={[styles.root, { backgroundColor: bg }]}>
+        {/* Top Bar */}
+        <View
+          style={[
+            styles.topBar,
+            { paddingTop: Math.max(insets.top, 12) + 6 },
+          ]}
+        >
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+                () => {},
+              );
+              router.back();
+            }}
+            style={[styles.circleBtn, { backgroundColor: iconCircleBg }, lightShadow]}
+            hitSlop={10}
+          >
+            <Ionicons name="chevron-back" size={20} color={textPrimary} />
+          </Pressable>
+
+          <Text
+            style={[styles.headerTitle, { color: textPrimary }]}
+            numberOfLines={1}
+          >
+            {habit.name}
+          </Text>
+
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+                () => {},
+              );
+              router.push({
+                pathname: "/addHabit",
+                params: { editId: String(habit.id) },
+              });
+            }}
+            style={[styles.circleBtn, { backgroundColor: iconCircleBg }, lightShadow]}
+            hitSlop={10}
+          >
+            <Ionicons name="create-outline" size={19} color={textPrimary} />
+          </Pressable>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={[
+            styles.scroll,
+            { paddingBottom: Math.max(insets.bottom, 20) + 28 },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Horizontal Quick Habit Switcher */}
+          {allHabits.length > 1 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.switcherRow}
             >
-              <PlatformSymbol ios="pencil" material="edit" tintColor={t.accent} size={18} />
-              <Text style={[styles.headerEditText, { color: t.accent }]}>Edit</Text>
+              {allHabits.map((item) => {
+                const selected = item.id === habit.id;
+                const parsed = parseHabitIcon(item.icon);
+                const tintBg = isDark
+                  ? `${item.color || violet}24`
+                  : `${item.color || violet}18`;
+                return (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => {
+                      if (selected) return;
+                      Haptics.selectionAsync().catch(() => {});
+                      setActiveId(item.id);
+                    }}
+                    style={[
+                      styles.switcherTile,
+                      { backgroundColor: tintBg },
+                      selected && { borderColor: violet },
+                    ]}
+                  >
+                    <HabitIconView
+                      icon={parsed}
+                      color={item.color || violet}
+                      size={22}
+                    />
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
+
+          {/* Hero Violet Streak Card */}
+          <View style={[styles.heroCard, { backgroundColor: violet }]}>
+            <View style={styles.heroTopRow}>
+              <View>
+                <Text style={styles.heroLabel}>Streak now</Text>
+                <View style={styles.heroStreakRow}>
+                  <Text style={styles.heroStreakNum}>{streak}</Text>
+                  <Text style={styles.heroStreakUnit}>
+                    {streak === 1 ? "day" : "days"}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.heroRightStats}>
+                <Text style={styles.heroRightLine}>
+                  Best: {bestStreak} {bestStreak === 1 ? "day" : "days"}
+                </Text>
+                <Text style={styles.heroRightLine}>
+                  This month: {monthPct}%
+                </Text>
+              </View>
+            </View>
+
+            <Pressable
+              disabled={togglingToday}
+              onPress={handleToggleToday}
+              style={({ pressed }) => [
+                styles.heroCta,
+                pressed && { opacity: 0.92, transform: [{ scale: 0.99 }] },
+              ]}
+            >
+              <Text style={styles.heroCtaText}>
+                {isDoneToday ? "Marked done today ✓" : "Mark today as done"}
+              </Text>
             </Pressable>
-          ),
-        }}
-      />
-      <ScrollView
-        style={{ flex: 1, backgroundColor: t.background }}
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* ─── Hero Card ───────────────────────────── */}
-        <Animated.View entering={FadeIn.duration(300)}>
-          <View style={[styles.hero, { backgroundColor: t.card }]}>
-            <View style={[styles.heroIconWrap, { backgroundColor: habit.color + '22' }]}>
-              <HabitIconView icon={parsedIcon} color={habit.color} size={32} />
-            </View>
-            <Heading variant="title1" style={styles.heroName}>
-              {habit.name}
-            </Heading>
-            <Caption variant="footnote" color={t.textMuted}>
-              {lifeAreaLabel(habit.lifeArea ?? 'mental')} · {habit.mode} · {habit.targetPerDay}x daily · since{' '}
-              {formatDate(habit.createdAt)}
-            </Caption>
-
-            {/* Adaptive badges */}
-            <View style={styles.heroBadgesRow}>
-              {habit.timeSlot && (
-                <View style={[styles.heroBadge, { backgroundColor: t.background }]}>
-                  <Caption variant="caption2" color={t.textSecondary} style={{ fontWeight: '600' }}>
-                    {TIME_SLOT_OPTIONS.find((s) => s.value === habit.timeSlot)?.label ?? 'Anytime'}
-                  </Caption>
-                </View>
-              )}
-              {habit.stackAnchorName ? (
-                <View style={[styles.heroBadge, { backgroundColor: '#D4FE3315', borderColor: '#D4FE3350', borderWidth: 1 }]}>
-                  <Caption variant="caption2" color="#D4FE33" style={{ fontWeight: '700' }}>
-                    🔗 After {habit.stackAnchorName}
-                  </Caption>
-                </View>
-              ) : null}
-              {habit.detoxOnly ? (
-                <View style={[styles.heroBadge, { backgroundColor: '#10B98120', borderColor: '#10B98160', borderWidth: 1 }]}>
-                  <Caption variant="caption2" color="#10B981" style={{ fontWeight: '700' }}>
-                    🛡️ Detox Protocol Task
-                  </Caption>
-                </View>
-              ) : null}
-            </View>
-
-            {/* Elastic tiers overview */}
-            {habit.difficultyLevels && (habit.difficultyLevels.minimum || habit.difficultyLevels.standard || habit.difficultyLevels.ambitious) && (
-              <View style={[styles.heroElasticBox, { backgroundColor: t.background, borderColor: t.borderLight }]}>
-                {habit.difficultyLevels.minimum && (
-                  <View style={styles.heroElasticItem}>
-                    <Text style={[styles.heroElasticTag, { color: '#D4FE33' }]}>MIN</Text>
-                    <Text style={[styles.heroElasticVal, { color: t.textSecondary }]} numberOfLines={1}>{habit.difficultyLevels.minimum}</Text>
-                  </View>
-                )}
-                {habit.difficultyLevels.standard && (
-                  <View style={styles.heroElasticItem}>
-                    <Text style={[styles.heroElasticTag, { color: t.accent }]}>STD</Text>
-                    <Text style={[styles.heroElasticVal, { color: t.textSecondary }]} numberOfLines={1}>{habit.difficultyLevels.standard}</Text>
-                  </View>
-                )}
-                {habit.difficultyLevels.ambitious && (
-                  <View style={styles.heroElasticItem}>
-                    <Text style={[styles.heroElasticTag, { color: '#FBBF24' }]}>AMB</Text>
-                    <Text style={[styles.heroElasticVal, { color: t.textSecondary }]} numberOfLines={1}>{habit.difficultyLevels.ambitious}</Text>
-                  </View>
-                )}
-              </View>
-            )}
           </View>
-        </Animated.View>
 
-        {/* ─── Stats Row ───────────────────────────── */}
-        <Animated.View entering={FadeInDown.delay(100).duration(300)} style={styles.statsRow}>
-          <StatCard label="Current Streak" value={`${streak}d`} color={t.accent} t={t} />
-          <StatCard label="Best Streak" value={`${longestStreak}d`} color="#60A5FA" t={t} />
-          <StatCard label="Completion" value={`${completion}%`} color="#A78BFA" t={t} />
-        </Animated.View>
-
-        {/* ─── Completion Ring ─────────────────────── */}
-        <Animated.View entering={FadeInDown.delay(150).duration(300)}>
-          <CompletionBar percentage={completion} color={habit.color} t={t} />
-        </Animated.View>
-
-        {/* ─── Habit Effectiveness Score & Intelligence ─── */}
-        <Animated.View entering={FadeInDown.delay(175).duration(300)}>
-          <HabitEffectivenessCard
-            habit={habit}
-            completionRate={completion}
+          {/* Monthly Calendar Card */}
+          <HabitMonthCalendar
+            year={calYear}
+            month={calMonth}
             history={history}
-            onHabitUpdated={loadData}
+            createdAtISO={habit.createdAt}
+            isDark={isDark}
+            canGoNext={canGoNextMonth}
+            onPrevMonth={() => {
+              if (calMonth === 0) {
+                setCalYear((y) => y - 1);
+                setCalMonth(11);
+              } else {
+                setCalMonth((m) => m - 1);
+              }
+            }}
+            onNextMonth={() => {
+              if (!canGoNextMonth) return;
+              if (calMonth === 11) {
+                setCalYear((y) => y + 1);
+                setCalMonth(0);
+              } else {
+                setCalMonth((m) => m + 1);
+              }
+            }}
           />
-        </Animated.View>
 
-        {/* ─── Habit Lifecycle Progress ─── */}
-        <Animated.View entering={FadeInDown.delay(190).duration(300)}>
-          <HabitLifecycleCard
-            habit={habit}
-            streak={streak}
-            onHabitArchived={() => router.back()}
-          />
-        </Animated.View>
-
-        {/* ─── Routine Experiment (A/B Test) ─── */}
-        <Animated.View entering={FadeInDown.delay(195).duration(300)}>
-          {experiment ? (
-            <RoutineExperimentCard
-              experiment={experiment}
-              entries={recentEntries}
-              habit={habit}
-              onExperimentUpdated={loadData}
-            />
-          ) : (
-            <View style={[styles.experimentPromoCard, { backgroundColor: t.card, borderColor: t.borderLight }]}>
-              <View style={styles.experimentPromoHeader}>
-                <View style={styles.experimentIconWrap}>
-                  <PlatformSymbol ios="flask.fill" material="science" tintColor="#D4FE33" size={18} />
-                </View>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Caption variant="caption2" color={t.textMuted} style={styles.kicker}>
-                    ROUTINE OPTIMIZATION
-                  </Caption>
-                  <Heading variant="title3">A/B Routine Experiment</Heading>
-                </View>
-              </View>
-              <Caption variant="caption1" color={t.textSecondary}>
-                Compare morning vs evening or micro vs standard targets for 14 days on alternating days to find what works best.
-              </Caption>
-              <Button
-                title="Start Routine Experiment"
-                variant="secondary"
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  setShowExperimentModal(true);
-                }}
+          {/* Today Status Card */}
+          <View style={[styles.infoCard, { backgroundColor: cardBg }, lightShadow]}>
+            <View
+              style={[
+                styles.iconSquare,
+                {
+                  backgroundColor: isDoneToday
+                    ? isDark ? "rgba(70,158,116,0.2)" : "#DCF6EA"
+                    : isDark ? "rgba(106,98,246,0.2)" : "#EAE7FF",
+                },
+              ]}
+            >
+              <Ionicons
+                name={isDoneToday ? "checkmark-circle-outline" : "time-outline"}
+                size={20}
+                color={
+                  isDoneToday
+                    ? isDark ? "#469E74" : "#0B7A57"
+                    : isDark ? "#A5A0FF" : violet
+                }
               />
             </View>
-          )}
-        </Animated.View>
-
-        {/* ─── 30-Day Grid ─────────────────────────── */}
-        <Animated.View entering={FadeInDown.delay(200).duration(300)}>
-          <Card>
-            <Body variant="headline" style={styles.sectionTitle}>
-              Last 30 Days
-            </Body>
-            <View style={styles.dayGrid}>
-              {dayGrid.map((day) => (
-                <View
-                  key={day.date}
-                  style={[
-                    styles.dayCell,
-                    {
-                      backgroundColor: day.completed
-                        ? habit.color
-                        : day.isToday
-                          ? t.border
-                          : t.background,
-                      opacity: day.completed ? 1 : day.isToday ? 0.8 : 0.35,
-                    },
-                  ]}
-                />
-              ))}
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.infoTitle, { color: textPrimary }]}>
+                {isDoneToday ? "Today: done" : "Today: still open"}
+              </Text>
+              <Text style={[styles.infoSub, { color: textMuted }]}>
+                Reminder at {reminderTime}
+              </Text>
             </View>
-            <View style={styles.gridLegend}>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: habit.color }]} />
-                <Caption variant="caption2" color={t.textMuted}>Done</Caption>
-              </View>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: t.border }]} />
-                <Caption variant="caption2" color={t.textMuted}>Missed</Caption>
-              </View>
-            </View>
-          </Card>
-        </Animated.View>
+          </View>
 
-        {/* ─── History Log ─────────────────────────── */}
-        <Animated.View entering={FadeInDown.delay(250).duration(300)}>
-          <Card>
-            <Body variant="headline" style={styles.sectionTitle}>
-              Daily Log
-            </Body>
-            {history.length === 0 ? (
-              <View style={styles.emptyState}>
-                <Caption color={t.textMuted}>
-                  No history yet. Complete this habit to see your logs here.
-                </Caption>
-              </View>
-            ) : (
-              <View style={styles.logList}>
-                {history.slice(0, 14).map((entry) => (
-                  <View key={entry.date} style={[styles.logRow, { borderBottomColor: t.border }]}>
-                    <View style={styles.logLeft}>
-                      <View
-                        style={[
-                          styles.logDot,
-                          { backgroundColor: entry.completed ? habit.color : t.danger },
-                        ]}
-                      />
-                      <Body variant="subhead">{dayLabel(entry.date)}</Body>
-                    </View>
+          {/* Where You Did It Card */}
+          <View style={[styles.whereCard, { backgroundColor: cardBg }, lightShadow]}>
+            <Text style={[styles.whereTitle, { color: textPrimary }]}>
+              Where you did it
+            </Text>
+            <Text style={[styles.whereSub, { color: textMuted }]}>
+              Every place keeps its own count
+            </Text>
+
+            <View style={styles.placeList}>
+              {PLACE_ORDER.map((pl) => {
+                const count = placeCounts[pl.mode] ?? 0;
+                const fillPct =
+                  count > 0
+                    ? Math.max(10, Math.round((count / maxPlaceCount) * 100))
+                    : 0;
+                return (
+                  <View key={pl.mode} style={styles.placeRow}>
+                    <Text style={[styles.placeName, { color: textPrimary }]}>
+                      {pl.label}
+                    </Text>
                     <View
                       style={[
-                        styles.logBadge,
+                        styles.placeTrack,
                         {
-                          backgroundColor: entry.completed
-                            ? habit.color + '18'
-                            : t.dangerMuted,
+                          backgroundColor: isDark
+                            ? "rgba(255,255,255,0.08)"
+                            : "#E8ECF5",
                         },
                       ]}
                     >
-                      <Caption
-                        variant="caption2"
-                        color={entry.completed ? habit.color : t.danger}
-                        style={{ fontWeight: '600' }}
-                      >
-                        {entry.completed ? 'Done' : 'Missed'}
-                      </Caption>
+                      {fillPct > 0 ? (
+                        <View
+                          style={[
+                            styles.placeFill,
+                            { width: `${fillPct}%` as const, backgroundColor: violet },
+                          ]}
+                        />
+                      ) : null}
                     </View>
+                    <Text style={[styles.placeCount, { color: textPrimary }]}>
+                      {count} {count === 1 ? "day" : "days"}
+                    </Text>
                   </View>
-                ))}
+                );
+              })}
+            </View>
+          </View>
+
+          {/* Routine Anchor & Reminder Card */}
+          <View style={[styles.routineCard, { backgroundColor: cardBg }, lightShadow]}>
+            <View style={styles.routineRow}>
+              <View
+                style={[
+                  styles.iconSquare,
+                  { backgroundColor: isDark ? "rgba(106,98,246,0.2)" : "#EAE7FF" },
+                ]}
+              >
+                <Ionicons name="link-outline" size={20} color={isDark ? "#A5A0FF" : violet} />
               </View>
-            )}
-          </Card>
-        </Animated.View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.infoTitle, { color: textPrimary }]}>
+                  {routineAnchorLabel(habit)}
+                </Text>
+                <Text style={[styles.infoSub, { color: textMuted }]}>
+                  Routine anchor
+                </Text>
+              </View>
+            </View>
 
-        {/* ─── Actions ─────────────────────────────── */}
-        <Animated.View entering={FadeInDown.delay(300).duration(300)} style={styles.actionButtons}>
-          <Pressable onPress={handleDelete} style={[styles.deleteBtn, deleting && { opacity: 0.5 }]} disabled={deleting}>
-            <PlatformSymbol ios="trash.fill" material="delete" tintColor={t.danger} size={16} />
-            <Body variant="subhead" color={t.danger}>
-              {deleting ? 'Deleting...' : 'Delete Habit'}
-            </Body>
+            <View style={[styles.dividerLine, { backgroundColor: divider }]} />
+
+            <View style={styles.routineRow}>
+              <View
+                style={[
+                  styles.iconSquare,
+                  { backgroundColor: isDark ? "rgba(245,185,76,0.18)" : "#FEF3C7" },
+                ]}
+              >
+                <Ionicons
+                  name="notifications-outline"
+                  size={20}
+                  color={isDark ? "#F5B94C" : "#B45309"}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.infoTitle, { color: textPrimary }]}>
+                  {reminderTime}
+                </Text>
+                <Text style={[styles.infoSub, { color: textMuted }]}>
+                  Reminder, only if it is not done
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {/* Subtle Delete Habit Action */}
+          <Pressable
+            onPress={handleDelete}
+            disabled={deleting}
+            style={styles.deleteBtn}
+          >
+            <Ionicons name="trash-outline" size={16} color="#E05A47" />
+            <Text style={styles.deleteText}>
+              {deleting ? "Deleting..." : "Delete habit"}
+            </Text>
           </Pressable>
-        </Animated.View>
-      </ScrollView>
-
-      {habit && (
-        <RoutineExperimentModal
-          visible={showExperimentModal}
-          onClose={() => setShowExperimentModal(false)}
-          habit={habit}
-          onExperimentStarted={loadData}
-        />
-      )}
+        </ScrollView>
+      </View>
     </>
   );
 }
 
-// ─── Sub-components ────────────────────────────────────────────
-
-function StatCard({
-  label,
-  value,
-  color,
-  t,
-}: {
-  label: string;
-  value: string;
-  color: string;
-  t: ReturnType<typeof useAppTheme>;
-}) {
-  return (
-    <View style={[styles.statCard, { backgroundColor: t.card }]}>
-      <Heading variant="title2" color={color}>
-        {value}
-      </Heading>
-      <Caption variant="caption2" color={t.textMuted}>
-        {label}
-      </Caption>
-    </View>
-  );
-}
-
-function CompletionBar({
-  percentage,
-  color,
-  t,
-}: {
-  percentage: number;
-  color: string;
-  t: ReturnType<typeof useAppTheme>;
-}) {
-  const width = useSharedValue(0);
-
-  useEffect(() => {
-    width.value = withSpring(percentage / 100, { damping: 20, stiffness: 100 });
-  }, [percentage]);
-
-  const fillStyle = useAnimatedStyle(() => ({
-    width: `${Math.min(width.value * 100, 100)}%`,
-  }));
-
-  return (
-    <Card>
-      <View style={styles.completionHeader}>
-        <Body variant="headline">Overall Progress</Body>
-        <Body variant="headline" color={color}>
-          {percentage}%
-        </Body>
-      </View>
-      <View style={[styles.completionTrack, { backgroundColor: t.background }]}>
-        <Animated.View style={[styles.completionFill, { backgroundColor: color }, fillStyle]} />
-      </View>
-    </Card>
-  );
-}
-
-// ─── 30-day grid builder ───────────────────────────────────────
-
-function buildDayGrid(
-  history: { date: string; completed: number; completedTier?: HabitDifficultyTier }[]
-): { date: string; completed: boolean; completedTier?: HabitDifficultyTier; isToday: boolean }[] {
-  const completedMap = new Map<string, { completed: boolean; completedTier?: HabitDifficultyTier }>();
-  history.forEach((h) => {
-    if (h.completed === 1) {
-      completedMap.set(h.date, { completed: true, completedTier: h.completedTier });
-    }
-  });
-  const today = new Date();
-  const todayISO = today.toISOString().slice(0, 10);
-  const grid: { date: string; completed: boolean; completedTier?: HabitDifficultyTier; isToday: boolean }[] = [];
-
-  for (let i = 29; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
-    const iso = d.toISOString().slice(0, 10);
-    const entry = completedMap.get(iso);
-    grid.push({
-      date: iso,
-      completed: !!entry?.completed,
-      completedTier: entry?.completedTier,
-      isToday: iso === todayISO,
-    });
-  }
-  return grid;
-}
-
-// ─── Styles ────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   centered: {
     flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
-  content: {
-    padding: spacing.xl,
-    paddingTop: spacing.lg,
-    paddingBottom: spacing['5xl'],
-    gap: spacing.lg,
+  notFoundTitle: {
+    fontSize: 20,
+    fontWeight: "800",
+    marginBottom: 14,
   },
-
-  // Hero
-  hero: {
-    alignItems: 'center',
-    paddingVertical: spacing['2xl'],
-    paddingHorizontal: spacing.xl,
-    borderRadius: radius['2xl'],
-    gap: spacing.sm,
+  goBackBtn: {
+    paddingHorizontal: 22,
+    paddingVertical: 12,
+    borderRadius: 999,
   },
-  heroIconWrap: {
-    width: 64,
-    height: 64,
-    borderRadius: radius.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.xs,
+  goBackText: {
+    color: "#FFFFFF",
+    fontWeight: "700",
   },
-  heroName: {
-    textAlign: 'center',
+  topBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 18,
+    paddingBottom: 12,
+    gap: 12,
   },
-
-  // Stats
-  statsRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
+  circleBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  statCard: {
+  headerTitle: {
     flex: 1,
-    alignItems: 'center',
-    paddingVertical: spacing.lg,
-    borderRadius: radius.xl,
-    gap: spacing.xs,
+    fontSize: 22,
+    fontWeight: "800",
+    letterSpacing: -0.4,
   },
-
-  // Completion bar
-  completionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing.md,
+  scroll: {
+    paddingHorizontal: 18,
+    gap: 14,
   },
-  completionTrack: {
-    height: 8,
-    borderRadius: 4,
-    overflow: 'hidden',
+  switcherRow: {
+    gap: 8,
+    paddingVertical: 2,
   },
-  completionFill: {
-    height: '100%',
-    borderRadius: 4,
+  switcherTile: {
+    width: 48,
+    height: 48,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 2,
+    borderColor: "transparent",
   },
-
-  // Day grid
-  dayGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.xs,
-    marginTop: spacing.sm,
+  switcherTileSelected: {
+    borderColor: "#8B84FF",
   },
-  dayCell: {
-    width: 18,
-    height: 18,
-    borderRadius: 4,
+  heroCard: {
+    borderRadius: 24,
+    padding: 18,
+    gap: 16,
   },
-  gridLegend: {
-    flexDirection: 'row',
-    gap: spacing.lg,
-    marginTop: spacing.md,
+  heroTopRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    justifyContent: "space-between",
   },
-  legendItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
+  heroLabel: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "rgba(255,255,255,0.88)",
   },
-  legendDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 3,
+  heroStreakRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 6,
+    marginTop: 2,
   },
-
-  // Section title
-  sectionTitle: {
-    marginBottom: spacing.sm,
+  heroStreakNum: {
+    fontSize: 44,
+    fontWeight: "900",
+    color: "#FFFFFF",
+    letterSpacing: -1,
+    lineHeight: 48,
   },
-
-  // Empty
-  emptyState: {
-    paddingVertical: spacing.xl,
-    alignItems: 'center',
-  },
-
-  // Log
-  logList: {
-    gap: 0,
-  },
-  logRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: spacing.md,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  logLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  logDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  logBadge: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-    borderRadius: radius.sm,
-  },
-
-  // Header edit
-  headerEditBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  headerEditText: {
+  heroStreakUnit: {
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: "700",
+    color: "#FFFFFF",
   },
-
-  // Action buttons
-  actionButtons: {
-    gap: spacing.lg,
-    alignItems: 'center',
+  heroRightStats: {
+    alignItems: "flex-end",
+    gap: 4,
+    paddingBottom: 6,
+  },
+  heroRightLine: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: "rgba(255,255,255,0.92)",
+  },
+  heroCta: {
+    height: 50,
+    borderRadius: 25,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  heroCtaText: {
+    fontSize: 15.5,
+    fontWeight: "800",
+    color: "#3F37C9",
+  },
+  infoCard: {
+    borderRadius: 20,
+    padding: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+  },
+  iconSquare: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  infoTitle: {
+    fontSize: 15.5,
+    fontWeight: "800",
+  },
+  infoSub: {
+    marginTop: 2,
+    fontSize: 13,
+    fontWeight: "500",
+  },
+  whereCard: {
+    borderRadius: 22,
+    padding: 18,
+  },
+  whereTitle: {
+    fontSize: 17,
+    fontWeight: "800",
+  },
+  whereSub: {
+    marginTop: 2,
+    fontSize: 13,
+    fontWeight: "500",
+    marginBottom: 14,
+  },
+  placeList: {
+    gap: 13,
+  },
+  placeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  placeName: {
+    width: 58,
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  placeTrack: {
+    flex: 1,
+    height: 9,
+    borderRadius: 5,
+    overflow: "hidden",
+  },
+  placeFill: {
+    height: "100%",
+    borderRadius: 5,
+  },
+  placeCount: {
+    width: 56,
+    textAlign: "right",
+    fontSize: 13.5,
+    fontWeight: "700",
+  },
+  routineCard: {
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+  },
+  routineRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    paddingVertical: 13,
+  },
+  dividerLine: {
+    height: StyleSheet.hairlineWidth,
   },
   deleteBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: spacing.md,
-  },
-
-  // Adaptive Hero Badges
-  heroBadgesRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.xs,
-    justifyContent: 'center',
-    marginTop: spacing.xs,
-  },
-  heroBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  heroElasticBox: {
-    width: '100%',
-    marginTop: spacing.sm,
-    padding: spacing.sm,
-    borderRadius: radius.md,
-    borderWidth: 1,
+    marginTop: 4,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 6,
+    paddingVertical: 12,
   },
-  heroElasticItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  heroElasticTag: {
-    fontSize: 9,
-    fontWeight: '800',
-    width: 28,
-  },
-  heroElasticVal: {
-    fontSize: 12,
-    flex: 1,
-  },
-
-  // Experiment Promo Card
-  experimentPromoCard: {
-    borderRadius: radius['2xl'],
-    padding: spacing.lg,
-    borderWidth: 1,
-    gap: spacing.md,
-  },
-  experimentPromoHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  experimentIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#D4FE3320',
-  },
-  kicker: {
-    fontWeight: '700',
-    letterSpacing: 1,
+  deleteText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#E05A47",
   },
 });

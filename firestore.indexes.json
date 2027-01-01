@@ -1,0 +1,162 @@
+{
+ "indexes": [
+  {
+   "collectionGroup": "urges",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "outcome",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "at",
+     "order": "DESCENDING"
+    }
+   ]
+  }
+ ],
+ "fieldOverrides": [
+  {
+   "collectionGroup": "users",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "data",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "server",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "days",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "months",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "ramadan",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "devices",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "shares",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "config",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "deletions",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "urges",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "workouts",
+   "fieldPath": "*",
+   "indexes": []
+  },
+  {
+   "collectionGroup": "users",
+   "fieldPath": "createdAt",
+   "indexes": [
+    {
+     "order": "ASCENDING",
+     "queryScope": "COLLECTION"
+    },
+    {
+     "order": "DESCENDING",
+     "queryScope": "COLLECTION"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "users",
+   "fieldPath": "lastActiveAt",
+   "indexes": [
+    {
+     "order": "ASCENDING",
+     "queryScope": "COLLECTION"
+    },
+    {
+     "order": "DESCENDING",
+     "queryScope": "COLLECTION"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "urges",
+   "fieldPath": "at",
+   "indexes": [
+    {
+     "order": "ASCENDING",
+     "queryScope": "COLLECTION"
+    },
+    {
+     "order": "DESCENDING",
+     "queryScope": "COLLECTION"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "workouts",
+   "fieldPath": "at",
+   "indexes": [
+    {
+     "order": "ASCENDING",
+     "queryScope": "COLLECTION"
+    },
+    {
+     "order": "DESCENDING",
+     "queryScope": "COLLECTION"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "deletions",
+   "fieldPath": "purgeAt",
+   "indexes": [
+    {
+     "order": "ASCENDING",
+     "queryScope": "COLLECTION"
+    },
+    {
+     "order": "DESCENDING",
+     "queryScope": "COLLECTION"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "shares",
+   "fieldPath": "expireAt",
+   "ttl": true,
+   "indexes": []
+  },
+  {
+   "collectionGroup": "shareOwners",
+   "fieldPath": "expireAt",
+   "ttl": true,
+   "indexes": []
+  }
+ ]
+}

@@ -1,4 +1,5 @@
-import { matchParsedFood } from "./foodCatalog";
+import { isAiConfigured, postChatCompletion } from "@/lib/aiClient";
+import { isSameFoodName, matchParsedFood } from "./foodCatalog";
 import {
   getAiCallsTodayCount,
   getCustomFoods,
@@ -15,12 +16,13 @@ import type {
 } from "./types";
 
 // ─── AI Model Configuration (User Requested: qwen/qwen3.8-27b) ─
-const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 export const HEALTH_AI_MODEL = "qwen/qwen3.8-27b";
 const HEALTH_AI_FALLBACK_MODEL = (
   process.env.EXPO_PUBLIC_GROQ_MODEL ?? "openai/gpt-oss-20b"
 ).trim();
 const REQUEST_TIMEOUT_MS = 15_000;
+const PHOTO_TIMEOUT_MS = 40_000; // uploading takes longer on mobile data
+const MAX_BUSY_WAIT_S = 25; // the AI service allows only a few photos a minute
 const DAILY_FREE_PARSE_LIMIT = 40; // Protects free quota for a single user
 
 // Exact Section 5.3 System Prompt
@@ -89,9 +91,11 @@ const MEAL_PARSE_SCHEMA = {
   },
 };
 
-function getApiKey(): string {
-  return (process.env.EXPO_PUBLIC_GROQ_API_KEY ?? "").trim();
-}
+const JSON_SHAPE = `Return valid JSON only matching {"is_food":bool,"dish_name":str,"question":str|null,"items":[{"name_en":str,"name_local":str|null,"state":"cooked"|"raw"|"drink"|"packaged","grams":num,"grams_source":"user"|"photo_guess","confidence":num,"per_100g_guess":{"kcal":num,"protein":num,"carbs":num,"fat":num}}]}.`;
+
+/** Zero is an answer (water, diet cola); only a missing number gets the usual value. */
+const numberOr = (value: unknown, usual: number) =>
+  value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : usual;
 
 function normalizeCacheKey(text: string): string {
   return `txt:${text.toLowerCase().trim().replace(/\s+/g, " ")}`;
@@ -114,15 +118,22 @@ async function resolveDraftItems(
     const grams = Math.max(1, Math.min(2000, Math.round(Number(raw?.grams) || 100)));
     const gramsSource: "user" | "photo_guess" =
       raw?.grams_source === "user" ? "user" : "photo_guess";
-    const confidence = Math.max(0, Math.min(1, Number(raw?.confidence) || 0.7));
+    const confidence = Math.max(0, Math.min(1, numberOr(raw?.confidence, 0.7)));
 
     // Golden Rule: lookup canonical DB food first and use DB per-100g values!
     const matched = matchParsedFood(nameEn, nameLocal, customFoods);
-    if (matched) {
+    const same = matched != null && isSameFoodName(matched, nameEn);
+    // A shared word is not enough: "iced coffee latte" is not black coffee
+    const guess = numberOr(raw?.per_100g_guess?.kcal, NaN);
+    const close =
+      matched != null &&
+      (Number.isNaN(guess) ||
+        Math.abs(guess - matched.kcal) <= Math.max(20, matched.kcal * 0.3));
+    if (matched && (same || close)) {
       return {
         id: makeId(`draft_${idx}`),
-        nameEn: matched.nameEn.split(",")[0],
-        nameLocal: matched.nameLocal ?? nameLocal,
+        nameEn: same ? matched.nameEn.split(",")[0] : nameEn,
+        nameLocal: same ? (matched.nameLocal ?? nameLocal) : nameLocal,
         state: matched.state,
         grams,
         gramsSource,
@@ -148,10 +159,10 @@ async function resolveDraftItems(
       confidence,
       foodId: null,
       isEstimate: true,
-      kcalPer100g: Math.max(0, Math.min(900, Math.round(Number(g.kcal) || 120))),
-      proteinPer100g: Math.max(0, Math.min(100, Math.round((Number(g.protein) || 5) * 10) / 10)),
-      carbsPer100g: Math.max(0, Math.min(100, Math.round((Number(g.carbs) || 15) * 10) / 10)),
-      fatPer100g: Math.max(0, Math.min(100, Math.round((Number(g.fat) || 4) * 10) / 10)),
+      kcalPer100g: Math.max(0, Math.min(900, Math.round(numberOr(g.kcal, 120)))),
+      proteinPer100g: Math.max(0, Math.min(100, Math.round(numberOr(g.protein, 5) * 10) / 10)),
+      carbsPer100g: Math.max(0, Math.min(100, Math.round(numberOr(g.carbs, 15) * 10) / 10)),
+      fatPer100g: Math.max(0, Math.min(100, Math.round(numberOr(g.fat, 4) * 10) / 10)),
     };
   });
 }
@@ -164,11 +175,12 @@ async function callGroqJson(params: {
   maxTokens?: number;
   signal?: AbortSignal;
 }): Promise<{ text: string; tokens?: number }> {
-  const apiKey = getApiKey();
-  if (!apiKey) throw new Error("GROQ_API_KEY_MISSING");
-
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const isPhoto = Array.isArray(params.userContent);
+  let timer = setTimeout(
+    () => controller.abort(),
+    isPhoto ? PHOTO_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+  );
   const onAbort = () => controller.abort();
   if (params.signal) {
     if (params.signal.aborted) {
@@ -193,22 +205,25 @@ async function callGroqJson(params: {
     if (params.model.includes("qwen")) {
       body.reasoning_effort = "none";
     }
-    if (params.schema) {
+    if (params.schema && isPhoto) {
+      // Groq documents plain JSON mode for images, not schemas
+      body.response_format = { type: "json_object" };
+    } else if (params.schema) {
       body.response_format = {
         type: "json_schema",
         json_schema: params.schema,
       };
     }
 
-    const res = await fetch(GROQ_API_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
+    let res = await postChatCompletion(body, controller.signal);
+    const waitS = Number(res.headers.get("retry-after")) || 0;
+    if (res.status === 429 && isPhoto && waitS > 0 && waitS <= MAX_BUSY_WAIT_S) {
+      await new Promise((resolve) => setTimeout(resolve, (waitS + 1) * 1000));
+      if (controller.signal.aborted) throw new Error("ABORTED");
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), PHOTO_TIMEOUT_MS);
+      res = await postChatCompletion(body, controller.signal);
+    }
 
     if (!res.ok) {
       const errTxt = await res.text().catch(() => "");
@@ -268,9 +283,11 @@ export async function parseMealWithAi(params: {
     ? [
         {
           type: "text",
-          text: trimmed
-            ? `Read this meal photo and follow this user note exactly: "${trimmed}".`
-            : "Read this meal photo and list each visible food with cooked grams.",
+          text: `${
+            trimmed
+              ? `Read this meal photo and follow this user note exactly: "${trimmed}".`
+              : "Read this meal photo and list each visible food with cooked grams."
+          } ${JSON_SHAPE}`,
         },
         {
           type: "image_url",
@@ -305,7 +322,7 @@ export async function parseMealWithAi(params: {
       modelUsed = HEALTH_AI_FALLBACK_MODEL;
       const res2 = await callGroqJson({
         model: HEALTH_AI_FALLBACK_MODEL,
-        userContent: `Return valid JSON only matching {"is_food":bool,"dish_name":str,"question":str|null,"items":[{"name_en":str,"name_local":str|null,"state":"cooked","grams":num,"grams_source":"user"|"photo_guess","confidence":num,"per_100g_guess":{"kcal":num,"protein":num,"carbs":num,"fat":num}}]}. ${trimmed}`,
+        userContent: `${JSON_SHAPE} ${trimmed}`,
         systemPrompt: MEAL_PARSER_SYSTEM_PROMPT,
         signal,
       });
@@ -365,7 +382,7 @@ export async function parseMealWithAi(params: {
 export async function polishInsightCopyWithAi(
   insights: CoachInsight[],
 ): Promise<CoachInsight[]> {
-  if (insights.length === 0 || !getApiKey()) return insights;
+  if (insights.length === 0 || !isAiConfigured()) return insights;
   const startMs = Date.now();
   try {
     const payload = insights.map((i) => ({

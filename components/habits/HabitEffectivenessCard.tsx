@@ -6,8 +6,10 @@ import {
   type HabitScoreBreakdown,
 } from "@/lib/adaptiveHabitEngine";
 import { updateHabit } from "@/lib/firestoreDatabase";
+import { noticeSavedLater } from "@/lib/savedLater";
 import type { Habit, HabitDifficultyTier } from "@/lib/types";
 import { useAppTheme } from "@/theme";
+import { limeOn } from "@/theme/colors";
 import { radius, spacing } from "@/theme/spacing";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
@@ -45,7 +47,7 @@ export function HabitEffectivenessCard({
     return evaluateAdaptiveRecommendations(habit, completionRate, history as any);
   }, [habit, completionRate, history]);
 
-  const neonLime = "#D4FE33";
+  const neonLime = limeOn(t.background);
   const gradeColor =
     breakdown.grade === "S" || breakdown.grade === "A"
       ? neonLime
@@ -62,7 +64,10 @@ export function HabitEffectivenessCard({
       await updateHabit(habit.id, { usefulnessRating: star });
       onHabitUpdated?.();
     } catch (e) {
+      if (noticeSavedLater(e)) return;
       console.warn("Failed to save rating:", e);
+      setRating(habit.usefulnessRating ?? 4);
+      Alert.alert("Not saved", "Check your connection and try again.");
     }
   };
 
@@ -82,7 +87,8 @@ export function HabitEffectivenessCard({
         Alert.alert("Target Adapted", `Adjusted standard target to "${rec.suggestedStandard}" for the next 2 weeks.`);
         onHabitUpdated?.();
       }
-    } catch {
+    } catch (e) {
+      if (noticeSavedLater(e)) return;
       Alert.alert("Error", "Could not apply recommendation.");
     } finally {
       setApplyingRec(false);
@@ -160,7 +166,7 @@ export function HabitEffectivenessCard({
 
       {/* ─── Adaptive Recommendation Box ─────────────── */}
       {rec && (
-        <View style={[styles.recBox, { backgroundColor: "#1D2319", borderColor: neonLime + "40" }]}>
+        <View style={[styles.recBox, { backgroundColor: t.background, borderColor: neonLime + "40" }]}>
           <View style={styles.recHeader}>
             <Ionicons name="bulb" size={16} color={neonLime} />
             <Text style={[styles.recHeadline, { color: t.textPrimary }]}>{rec.headline}</Text>

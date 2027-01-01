@@ -50,10 +50,42 @@ export interface OnboardingAnswers {
   completedAt: string; // ISO string
 }
 
+/** Answers while the questions are still open: nothing is chosen for the user. */
+export type OnboardingDraft = Omit<
+  OnboardingAnswers,
+  "dailyRole" | "hardTime" | "primaryPlace"
+> & {
+  dailyRole: DailyRoleId | null;
+  hardTime: HardTimeId | null;
+  primaryPlace: OnboardingPlaceId | null;
+};
+
 export interface StarterHabitPlan {
   name: string;
   subtitle: string;
-  icon: "phone-portrait-outline" | "moon-outline" | "barbell-outline" | "footsteps-outline" | "restaurant-outline" | "shield-checkmark-outline" | "bed-outline";
+  icon:
+    | "barbell-outline"
+    | "basketball-outline"
+    | "bed-outline"
+    | "body-outline"
+    | "book-outline"
+    | "briefcase-outline"
+    | "bulb-outline"
+    | "calendar-outline"
+    | "call-outline"
+    | "exit-outline"
+    | "footsteps-outline"
+    | "home-outline"
+    | "leaf-outline"
+    | "list-outline"
+    | "moon-outline"
+    | "people-outline"
+    | "phone-portrait-outline"
+    | "restaurant-outline"
+    | "school-outline"
+    | "shield-checkmark-outline"
+    | "timer-outline"
+    | "water-outline";
   lifeArea: LifeArea;
   targetPerDay: number;
   timeSlot: TimeSlot;

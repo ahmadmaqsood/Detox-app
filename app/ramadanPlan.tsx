@@ -21,6 +21,7 @@ import {
 } from "@/components/spiritual/SpiritualPrimitives";
 import { CrescentMoonSvg } from "@/components/spiritual/figures/RamadanSkyHero";
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { scheduleFor } from "@/lib/spiritual/deenDayRules";
 import {
   computeRamadanTiming,
   formatReadableDate,
@@ -89,6 +90,13 @@ export default function RamadanPlanScreen() {
 
   const handleMoonSighted = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    if (timing.daysUntilRamadan > 3) {
+      Alert.alert(
+        "Not yet",
+        `Ramadan is about ${timing.daysUntilRamadan} days away. Come back here when the moon is sighted.`,
+      );
+      return;
+    }
     Alert.alert(
       "Start Ramadan mode?",
       "Confirming the moon switches your Deen hub into Ramadan mode with Iftar countdown, 30 fasts, Taraweeh, and Sehri schedule.",
@@ -97,13 +105,17 @@ export default function RamadanPlanScreen() {
         {
           text: "Start Ramadan mode",
           onPress: async () => {
+            // The moon is seen after Maghrib, and the first fast is the next day
+            const afterMaghrib = new Date() >= scheduleFor(settings, today).times.maghrib;
+            const firstFast = afterMaghrib ? addCalendarDays(today, 1) : today;
             await updateDeenSettings({
               ramadanModeEnabled: true,
-              ramadanStartIso: today,
+              ramadanStartIso: firstFast,
             });
             await updateRamadanState({
               moonConfirmed: true,
-              startDateIso: today,
+              finished: false,
+              startDateIso: firstFast,
             });
             void rebuildSpiritualNotifications();
             router.push("/ramadanHome" as any);
@@ -234,6 +246,16 @@ export default function RamadanPlanScreen() {
                               <Text style={styles.stepTitle}>{step.title}</Text>
                               <Text style={styles.stepSub}>{step.subtitle}</Text>
                             </View>
+                            {step.route ? (
+                              <Pressable
+                                onPress={() => router.push(step.route as any)}
+                                hitSlop={12}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Open: ${step.title}`}
+                              >
+                                <Ionicons name="chevron-forward" size={20} color={SPIRITUAL_COLORS.violet} />
+                              </Pressable>
+                            ) : null}
                           </Pressable>
                         </View>
                       );

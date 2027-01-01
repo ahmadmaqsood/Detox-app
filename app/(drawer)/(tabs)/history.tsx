@@ -258,7 +258,13 @@ export default function HistoryScreen() {
                                 color={item.mode === "home" ? "#4ADE80" : "#60A5FA"}
                                 style={{ fontWeight: "700" }}
                               >
-                                {item.mode === "home" ? "🏠 Home" : "🏢 Hostel"}
+                                {item.mode === "home"
+                                  ? "🏠 Home"
+                                  : item.mode === "office"
+                                    ? "💼 Office"
+                                    : item.mode === "travel"
+                                      ? "✈️ Travel"
+                                      : "🏢 Hostel"}
                               </Caption>
                             </View>
                             <Caption variant="caption2" color={t.textMuted}>

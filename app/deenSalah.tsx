@@ -25,7 +25,7 @@ import { useDetox } from "@/store/DetoxContext";
 export default function DeenSalahGuideScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { setDetox } = useDetox();
+  const { quietFor } = useDetox();
 
   const [stepIndex, setStepIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
@@ -63,10 +63,10 @@ export default function DeenSalahGuideScreen() {
 
   const handleGoQuiet = () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    setDetox(true);
+    void quietFor(10);
     Alert.alert(
-      "Phone quiet for 10 minutes",
-      "Detox quiet mode is now ON. Put the phone down and pray with peace.",
+      "Quiet for 10 minutes",
+      "Detox is on and ends by itself in 10 minutes. Put the phone down and pray with peace.",
       [{ text: "Done", onPress: () => router.replace("/(drawer)/spiritualChallenges" as any) }],
     );
   };

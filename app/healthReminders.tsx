@@ -1,10 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { GoalStepper } from "@/components/health/GoalStepper";
 import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
 import {
   DEFAULT_HEALTH_REMINDERS,
@@ -31,10 +32,17 @@ function formatHourShort(h: number): string {
   return `${h12} ${suffix}`;
 }
 
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const clock = (hour: number, minute = 0) =>
+  format12Hour(`${hour}:${String(minute).padStart(2, "0")}`);
+const wrap = (n: number, size: number) => ((n % size) + size) % size;
+
+type EditKey = "water" | "bedtime" | "wake" | "weighIn" | "report" | "quiet";
+
 function formatMealRowLabel(slot: MealSlot): string {
   const n = slot.name.toLowerCase();
-  if (n.includes("before gym")) return "Coffee before gym";
-  if (n.includes("after gym")) return "Banana after gym";
+  if (n.includes("before gym")) return `${slot.items[0]?.name ?? "Meal"} before gym`;
+  if (n.includes("after gym")) return `${slot.items[0]?.name ?? "Meal"} after gym`;
   return slot.name;
 }
 
@@ -42,7 +50,7 @@ function formatMealRowLabel(slot: MealSlot): string {
  * 1:1 port of the Reminders screen opened from Fitness/Diet header bell:
  * - Card 1: Meals (per-slot switches saved live to MealSlot + auto-rebuilt schedule)
  * - Card 2: Water (Hourly alert 9 AM to 9 PM, stops at goal)
- * - Card 3: Sleep and weight (Get ready for bed, Weigh in, Weekly report — dimmed when OFF)
+ * - Card 3: Sleep and weight (bedtime, wake up, weigh in, weekly report; tap a time to change it)
  * - Card 4: Water alert every (45 / 60 / 90 min cadence) + quiet hours & alarm previews
  */
 export default function HealthRemindersScreen() {
@@ -71,6 +79,47 @@ export default function HealthRemindersScreen() {
       void load();
     }, [load]),
   );
+
+  const [editing, setEditing] = useState<EditKey | null>(null);
+
+  // Changing a time takes several taps; the alerts are set once, after the last one
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flush = useCallback(() => {
+    if (!pending.current) return;
+    clearTimeout(pending.current);
+    pending.current = null;
+    void rebuildHealthNotifications();
+  }, []);
+  useEffect(() => flush, [flush]);
+
+  const change = (patch: Partial<HealthReminderSettings>) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    void saveHealthReminders(next);
+    if (pending.current) clearTimeout(pending.current);
+    pending.current = setTimeout(flush, 900);
+  };
+
+  const timeButton = (key: EditKey, label: string, text: string) => (
+    <Pressable
+      onPress={() => {
+        Haptics.selectionAsync().catch(() => {});
+        setEditing((e) => (e === key ? null : key));
+      }}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={`${label}, ${text}. Change`}
+      style={styles.timeBtn}
+    >
+      <Text style={styles.rowTime}>{text}</Text>
+      <Ionicons name={editing === key ? "chevron-up" : "chevron-down"} size={15} color="#5c6475" />
+    </Pressable>
+  );
+
+  const quarter = (hour: number, minute: number, d: number) => {
+    const m = wrap(hour * 60 + minute + d * 15, 1440);
+    return [Math.floor(m / 60), m % 60] as const;
+  };
 
   const updateSetting = async (patch: Partial<HealthReminderSettings>) => {
     Haptics.selectionAsync().catch(() => {});
@@ -149,7 +198,14 @@ export default function HealthRemindersScreen() {
                 >
                   {formatMealRowLabel(slot)}
                 </Text>
-                <Text style={styles.rowTime}>{format12Hour(slot.localTime)}</Text>
+                <Pressable
+                  onPress={() => router.push("/dietPlan" as any)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityHint="Opens your meal plan to change the time"
+                >
+                  <Text style={styles.rowTime}>{format12Hour(slot.localTime)}</Text>
+                </Pressable>
                 <Switch
                   value={slot.alarm}
                   onValueChange={(v) => void toggleMealSlotAlarm(slot, v)}
@@ -181,12 +237,13 @@ export default function HealthRemindersScreen() {
             <Text
               style={[styles.rowTitle, !settings.waterEnabled && styles.rowDim]}
             >
-              Hourly alert
+              Water alert
             </Text>
-            <Text style={styles.rowTime}>
-              {formatHourShort(settings.waterStartHour)} to{" "}
-              {formatHourShort(settings.waterEndHour)}
-            </Text>
+            {timeButton(
+              "water",
+              "Water alert",
+              `${formatHourShort(settings.waterStartHour)} to ${formatHourShort(settings.waterEndHour)}`,
+            )}
             <Switch
               value={settings.waterEnabled}
               onValueChange={(v) => void updateSetting({ waterEnabled: v })}
@@ -194,6 +251,28 @@ export default function HealthRemindersScreen() {
               thumbColor="#ffffff"
             />
           </View>
+          {editing === "water" && (
+            <>
+              <GoalStepper
+                label="First alert"
+                value={formatHourShort(settings.waterStartHour)}
+                onStep={(d) =>
+                  change({
+                    waterStartHour: Math.max(4, Math.min(settings.waterEndHour - 1, settings.waterStartHour + d)),
+                  })
+                }
+              />
+              <GoalStepper
+                label="Last alert"
+                value={formatHourShort(settings.waterEndHour)}
+                onStep={(d) =>
+                  change({
+                    waterEndHour: Math.max(settings.waterStartHour + 1, Math.min(23, settings.waterEndHour + d)),
+                  })
+                }
+              />
+            </>
+          )}
         </View>
 
         {/* Card 3: Sleep and weight */}
@@ -204,7 +283,7 @@ export default function HealthRemindersScreen() {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.cardTitle}>Sleep and weight</Text>
-              <Text style={styles.cardSub}>Quiet, no sound</Text>
+              <Text style={styles.cardSub}>Tap a time to change it</Text>
             </View>
           </View>
 
@@ -219,11 +298,7 @@ export default function HealthRemindersScreen() {
             >
               Get ready for bed
             </Text>
-            <Text style={styles.rowTime}>
-              {format12Hour(
-                `${settings.bedtimeHour}:${String(settings.bedtimeMinute).padStart(2, "0")}`,
-              )}
-            </Text>
+            {timeButton("bedtime", "Get ready for bed", clock(settings.bedtimeHour, settings.bedtimeMinute))}
             <Switch
               value={settings.bedtimeEnabled}
               onValueChange={(v) => void updateSetting({ bedtimeEnabled: v })}
@@ -231,6 +306,38 @@ export default function HealthRemindersScreen() {
               thumbColor="#ffffff"
             />
           </View>
+
+          {editing === "bedtime" && (
+            <GoalStepper
+              label="Bedtime reminder"
+              value={clock(settings.bedtimeHour, settings.bedtimeMinute)}
+              onStep={(d) => {
+                const [bedtimeHour, bedtimeMinute] = quarter(settings.bedtimeHour, settings.bedtimeMinute, d);
+                change({ bedtimeHour, bedtimeMinute });
+              }}
+            />
+          )}
+
+          <View style={[styles.row, styles.rowDivider]}>
+            <Text style={[styles.rowTitle, !settings.wakeEnabled && styles.rowDim]}>Wake up</Text>
+            {timeButton("wake", "Wake up", clock(settings.wakeHour, settings.wakeMinute))}
+            <Switch
+              value={settings.wakeEnabled}
+              onValueChange={(v) => void updateSetting({ wakeEnabled: v })}
+              trackColor={{ false: "#b4bac9", true: "#069166" }}
+              thumbColor="#ffffff"
+            />
+          </View>
+          {editing === "wake" && (
+            <GoalStepper
+              label="Wake-up time"
+              value={clock(settings.wakeHour, settings.wakeMinute)}
+              onStep={(d) => {
+                const [wakeHour, wakeMinute] = quarter(settings.wakeHour, settings.wakeMinute, d);
+                change({ wakeHour, wakeMinute });
+              }}
+            />
+          )}
 
           <View style={[styles.row, styles.rowDivider]}>
             <Text
@@ -241,9 +348,11 @@ export default function HealthRemindersScreen() {
             >
               Weigh in
             </Text>
-            <Text style={styles.rowTime}>
-              Fri, {format12Hour(`${settings.weighInHour}:00`)}
-            </Text>
+            {timeButton(
+              "weighIn",
+              "Weigh in",
+              `${DAYS[settings.weighInWeekday]}, ${clock(settings.weighInHour)}`,
+            )}
             <Switch
               value={settings.weighInEnabled}
               onValueChange={(v) => void updateSetting({ weighInEnabled: v })}
@@ -251,6 +360,21 @@ export default function HealthRemindersScreen() {
               thumbColor="#ffffff"
             />
           </View>
+
+          {editing === "weighIn" && (
+            <>
+              <GoalStepper
+                label="Day"
+                value={DAYS[settings.weighInWeekday]}
+                onStep={(d) => change({ weighInWeekday: wrap(settings.weighInWeekday + d, 7) })}
+              />
+              <GoalStepper
+                label="Time"
+                value={clock(settings.weighInHour)}
+                onStep={(d) => change({ weighInHour: wrap(settings.weighInHour + d, 24) })}
+              />
+            </>
+          )}
 
           <View style={styles.row}>
             <Text
@@ -261,9 +385,11 @@ export default function HealthRemindersScreen() {
             >
               Weekly report
             </Text>
-            <Text style={styles.rowTime}>
-              Sun, {format12Hour(`${settings.weeklyReportHour}:00`)}
-            </Text>
+            {timeButton(
+              "report",
+              "Weekly report",
+              `${DAYS[settings.weeklyReportWeekday]}, ${clock(settings.weeklyReportHour)}`,
+            )}
             <Switch
               value={settings.weeklyReportEnabled}
               onValueChange={(v) =>
@@ -273,6 +399,20 @@ export default function HealthRemindersScreen() {
               thumbColor="#ffffff"
             />
           </View>
+          {editing === "report" && (
+            <>
+              <GoalStepper
+                label="Day"
+                value={DAYS[settings.weeklyReportWeekday]}
+                onStep={(d) => change({ weeklyReportWeekday: wrap(settings.weeklyReportWeekday + d, 7) })}
+              />
+              <GoalStepper
+                label="Time"
+                value={clock(settings.weeklyReportHour)}
+                onStep={(d) => change({ weeklyReportHour: wrap(settings.weeklyReportHour + d, 24) })}
+              />
+            </>
+          )}
         </View>
 
         {/* Card 4: Water alert every (exact 1 hour / 90 min / 2 hours segmented track) */}
@@ -309,7 +449,12 @@ export default function HealthRemindersScreen() {
         </View>
 
         {/* Card 5: Dedicated Dark Quiet Hours Card (#1d1d42 + golden #ffd08a moon) */}
-        <View style={styles.quietCard}>
+        <Pressable
+          onPress={() => setEditing((e) => (e === "quiet" ? null : "quiet"))}
+          accessibilityRole="button"
+          accessibilityHint="Changes the quiet hours"
+          style={styles.quietCard}
+        >
           <Ionicons name="moon" size={24} color="#ffd08a" />
           <View style={{ flex: 1, gap: 3 }}>
             <Text style={styles.quietTitle}>
@@ -317,15 +462,30 @@ export default function HealthRemindersScreen() {
               {formatHourShort(settings.quietEndHour)}
             </Text>
             <Text style={styles.quietSub}>
-              Nothing rings while you sleep, except your wake-up alarm.
+              No meal or water alerts in these hours. Bedtime and wake-up still ring.
             </Text>
           </View>
-        </View>
+          <Ionicons name={editing === "quiet" ? "chevron-up" : "chevron-down"} size={18} color="#cfcde8" />
+        </Pressable>
+        {editing === "quiet" && (
+          <View style={styles.card}>
+            <GoalStepper
+              label="Quiet from"
+              value={formatHourShort(settings.quietStartHour)}
+              onStep={(d) => change({ quietStartHour: wrap(settings.quietStartHour + d, 24) })}
+            />
+            <GoalStepper
+              label="Quiet until"
+              value={formatHourShort(settings.quietEndHour)}
+              onStep={(d) => change({ quietEndHour: wrap(settings.quietEndHour + d, 24) })}
+            />
+          </View>
+        )}
 
         {/* Quick Previews */}
         <View style={styles.previewRow}>
           <Pressable
-            onPress={() => router.push("/mealAlarm" as any)}
+            onPress={() => router.push("/mealAlarm?preview=1" as any)}
             style={styles.previewBtn}
           >
             <Text style={styles.previewText}>Preview Meal Alarm</Text>
@@ -400,6 +560,7 @@ const styles = StyleSheet.create({
     borderBottomColor: "#f1f2f7",
   },
   rowTitle: { flex: 1, fontSize: 15, fontWeight: "700", color: "#111827" },
+  timeBtn: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 44 },
   rowDim: { color: "#7b8294" },
   rowTime: {
     fontSize: 14.5,

@@ -5,9 +5,10 @@
  * - Eid Morning 6-item Sunnah checklist (starts 0 of 6)
  * - Your Ramadan real summary stats + privacy-safe "Share without details"
  * - Six fasts of Shawwal interactive 6-slot tracker
- * - Bottom violet CTA: "Keep three habits going" -> Deen Home
+ * - Bottom violet CTA: ends Ramadan mode -> Deen Home
  */
 
+import { isSharingAllowed } from "@/lib/sharing";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -25,7 +26,7 @@ import {
 import { EidBuntingSvg } from "@/components/spiritual/figures/EidBuntingHero";
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
 import {
-  computeRamadanTiming,
+  ramadanSeason,
   formatDayMonth,
 } from "@/lib/spiritual/prayerMath";
 import { computeRamadanSummaryStats } from "@/lib/spiritual/spiritualCalculations";
@@ -33,6 +34,7 @@ import {
   EID_MORNING_CHECKLIST,
   EID_TAKBEER,
 } from "@/lib/spiritual/spiritualCatalog";
+import { rebuildSpiritualNotifications } from "@/lib/spiritual/spiritualNotifications";
 import {
   getDeenSettings,
   getQuranState,
@@ -40,6 +42,7 @@ import {
   toggleEidChecklistItem,
   toggleShawwalFastSlot,
   updateDeenSettings,
+  updateRamadanState,
 } from "@/lib/spiritual/spiritualStorage";
 import {
   ARABIC_FONT_FAMILY,
@@ -76,7 +79,7 @@ export default function RamadanEidScreen() {
 
   const timing = useMemo(() => {
     if (!settings || !ramadan) return null;
-    return computeRamadanTiming(
+    return ramadanSeason(
       today,
       settings.hijriOffsetDays,
       ramadan.startDateIso ?? settings.ramadanStartIso,
@@ -92,7 +95,7 @@ export default function RamadanEidScreen() {
   const eidDoneCount = EID_MORNING_CHECKLIST.filter(
     (_, idx) => ramadan.eidChecklist[idx],
   ).length;
-  const summary = computeRamadanSummaryStats(ramadan, quran);
+  const summary = computeRamadanSummaryStats(ramadan, quran, timing.expectedStartIso);
   const shawwalSlots =
     ramadan.shawwalFastsDone && ramadan.shawwalFastsDone.length === 6
       ? ramadan.shawwalFastsDone
@@ -113,6 +116,7 @@ export default function RamadanEidScreen() {
 
   const handleSharePrivately = async () => {
     Haptics.selectionAsync().catch(() => {});
+    if (!(await isSharingAllowed())) return;
     // Respects "Keep worship private" — shares warm Eid Mubarak reflection without private worship tallies
     try {
       await Share.share({
@@ -124,10 +128,12 @@ export default function RamadanEidScreen() {
     }
   };
 
-  const handleKeepHabitsGoing = async () => {
+  const handleFinishRamadan = async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    if (settings.ramadanModeEnabled) {
+    if (timing.isCurrentlyRamadan || settings.ramadanModeEnabled || ramadan.moonConfirmed) {
       await updateDeenSettings({ ramadanModeEnabled: false });
+      await updateRamadanState({ moonConfirmed: false, finished: true });
+      void rebuildSpiritualNotifications();
     }
     router.replace("/(drawer)/spiritualChallenges" as any);
   };
@@ -257,9 +263,9 @@ export default function RamadanEidScreen() {
 
         {/* Bottom CTA */}
         <SpiritualButton
-          label="Keep three habits going"
+          label="Finish Ramadan mode"
           variant="violet"
-          onPress={() => void handleKeepHabitsGoing()}
+          onPress={() => void handleFinishRamadan()}
         />
       </ScrollView>
     </View>

@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import { getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
+  confirmPasswordReset,
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
@@ -11,7 +12,6 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
-  updatePassword,
   updateProfile,
   type Auth,
   type User
@@ -114,6 +114,50 @@ export function getCurrentFirebaseUser(): User | null {
   return getFirebaseAuth()?.currentUser ?? null;
 }
 
+let authHolds = 0;
+const heldAuthListeners = new Set<() => void>();
+
+/** On disk while a login is being checked, so a check cut short by closing the app is noticed. */
+const UNFINISHED_LOGIN_KEY = "@detox_auth_unfinished_login_v1";
+let startupCheck: Promise<void> | null = null;
+
+/** Once per launch: signs out a session whose login was never confirmed. */
+function discardUnfinishedLogin(auth: Auth): Promise<void> {
+  startupCheck ??= (async () => {
+    if ((await AsyncStorage.getItem(UNFINISHED_LOGIN_KEY)) === null) return;
+    await auth.authStateReady();
+    await signOut(auth);
+    await AsyncStorage.removeItem(UNFINISHED_LOGIN_KEY);
+  })().catch((e) => console.warn("Startup login check failed:", e));
+  return startupCheck;
+}
+
+/**
+ * Hides sign-in changes from the app until `task` is done. Firebase reports a user as soon as
+ * the password is accepted, before we know the account is active or its profile is saved.
+ */
+export async function holdAuthUpdates<T>(task: () => Promise<T>): Promise<T> {
+  const auth = getFirebaseAuth();
+  if (auth) await discardUnfinishedLogin(auth);
+  authHolds += 1;
+  try {
+    if (authHolds === 1) {
+      await AsyncStorage.setItem(UNFINISHED_LOGIN_KEY, "1").catch(() => {});
+    }
+    return await task();
+  } finally {
+    if (authHolds === 1) {
+      await AsyncStorage.removeItem(UNFINISHED_LOGIN_KEY).catch(() => {});
+    }
+    authHolds -= 1;
+    if (authHolds === 0) {
+      const waiting = [...heldAuthListeners];
+      heldAuthListeners.clear();
+      waiting.forEach((notify) => notify());
+    }
+  }
+}
+
 export function subscribeAuth(
   callback: (user: User | null) => void,
 ): () => void {
@@ -122,7 +166,21 @@ export function subscribeAuth(
     callback(null);
     return () => { };
   }
-  return onAuthStateChanged(auth, callback);
+  let active = true;
+  let unsubscribe = () => { };
+  const notifyLatest = () => callback(auth.currentUser);
+  void discardUnfinishedLogin(auth).then(() => {
+    if (!active) return;
+    unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (authHolds > 0) heldAuthListeners.add(notifyLatest);
+      else callback(user);
+    });
+  });
+  return () => {
+    active = false;
+    heldAuthListeners.delete(notifyLatest);
+    unsubscribe();
+  };
 }
 
 export async function signInWithEmail(email: string, password: string) {
@@ -157,14 +215,16 @@ export async function updateFirebaseDisplayName(
 }
 
 export async function sendUserEmailVerification(user: User): Promise<void> {
-  await sendEmailVerification(user).catch(() => {});
+  await sendEmailVerification(user);
 }
 
-export async function updateSignedInPassword(newPassword: string): Promise<boolean> {
-  const user = getCurrentFirebaseUser();
-  if (!user) return false;
-  await updatePassword(user, newPassword);
-  return true;
+export async function confirmPasswordResetWithCode(
+  resetCode: string,
+  newPassword: string,
+): Promise<void> {
+  const auth = getFirebaseAuth();
+  if (!auth) throw new Error("Firebase Auth unavailable.");
+  await confirmPasswordReset(auth, resetCode, newPassword);
 }
 
 export async function signInWithGoogleWeb(): Promise<User | null> {

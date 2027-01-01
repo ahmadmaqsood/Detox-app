@@ -1,9 +1,7 @@
 /**
- * Forgot Password Step 2 · Code ("Check your email")
- * - Back button + Animated purple envelope illustration
- * - 6 individual OTP digit boxes with active violet border & paste support
+ * Forgot Password Step 2 ("Check your email")
+ * - Tells the user to open the Firebase reset link that was emailed to them
  * - Live countdown timer ("Send again in 0:30") → clickable "Send again"
- * - Verifies code against Firestore `password_resets/{email}` and routes to Step 3 (`reset-password`).
  */
 
 import * as Haptics from "expo-haptics";
@@ -26,23 +24,16 @@ import {
   AUTH_COLORS,
   AuthBackButton,
   MintPrimaryButton,
-  OtpCodeBoxes,
 } from "@/components/auth/AuthPrimitives";
-import {
-  requestDiscreetResetCode,
-  verifyResetCodeStep,
-} from "@/lib/auth/authService";
+import { requestPasswordReset } from "@/lib/auth/authService";
 
 export default function VerifyCodeScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const params = useLocalSearchParams<{ email?: string; devHint?: string }>();
+  const params = useLocalSearchParams<{ email?: string }>();
 
   const email = params.email ? decodeURIComponent(params.email) : "";
-  const [devHint, setDevHint] = useState(params.devHint ?? "");
-  const [code, setCode] = useState("");
   const [secondsLeft, setSecondsLeft] = useState(30);
-  const [busy, setBusy] = useState(false);
   const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,51 +52,17 @@ export default function VerifyCodeScreen() {
     setError(null);
     setResending(true);
     try {
-      const { otp, provider } = await requestDiscreetResetCode(email);
-      if (provider === "firebase_and_otp") setDevHint(otp);
+      await requestPasswordReset(email);
       setSecondsLeft(30);
-      setCode("");
       void Haptics.notificationAsync(
         Haptics.NotificationFeedbackType.Success,
       ).catch(() => {});
     } catch {
-      setError("Couldn't resend code. Please try again.");
+      setError("Couldn't send it again. Please try again.");
     } finally {
       setResending(false);
     }
   }, [email, resending, secondsLeft]);
-
-  const onContinue = useCallback(async () => {
-    setError(null);
-    if (code.trim().length !== 6) {
-      setError("Enter all 6 digits from your email.");
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const res = await verifyResetCodeStep(email, code);
-      if (!res.success) {
-        setError(res.message);
-        void Haptics.notificationAsync(
-          Haptics.NotificationFeedbackType.Error,
-        ).catch(() => {});
-        return;
-      }
-
-      void Haptics.notificationAsync(
-        Haptics.NotificationFeedbackType.Success,
-      ).catch(() => {});
-      router.push({
-        pathname: "/(auth)/reset-password" as any,
-        params: { email, code: code.trim() },
-      });
-    } catch {
-      setError("Could not verify code right now. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  }, [code, email, router]);
 
   return (
     <KeyboardAvoidingView
@@ -126,20 +83,13 @@ export default function VerifyCodeScreen() {
         <View style={styles.hero}>
           <EmailEnvelopeIllustration />
           <Text style={styles.title}>Check your email</Text>
-          <Text style={styles.subtitle}>We sent a code to</Text>
+          <Text style={styles.subtitle}>We sent a link to</Text>
           <Text style={styles.emailText}>{email || "your email"}</Text>
         </View>
 
-        <View style={styles.otpWrap}>
-          <OtpCodeBoxes
-            code={code}
-            onChangeCode={(next) => {
-              setCode(next);
-              if (error) setError(null);
-            }}
-            hasError={Boolean(error)}
-          />
-        </View>
+        <Text style={styles.spamText}>
+          Open the link to choose a new password, then come back and log in.
+        </Text>
 
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
@@ -157,10 +107,6 @@ export default function VerifyCodeScreen() {
           <Text style={styles.spamText}>
             Nothing there? Look in your spam folder.
           </Text>
-
-          {devHint ? (
-            <Text style={styles.devHint}>Test code: {devHint}</Text>
-          ) : null}
         </View>
       </ScrollView>
 
@@ -171,9 +117,8 @@ export default function VerifyCodeScreen() {
         ]}
       >
         <MintPrimaryButton
-          title="Continue"
-          onPress={onContinue}
-          loading={busy}
+          title="Back to log in"
+          onPress={() => router.replace("/(auth)/login" as any)}
         />
       </View>
     </KeyboardAvoidingView>
@@ -214,9 +159,6 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: AUTH_COLORS.ink,
   },
-  otpWrap: {
-    marginBottom: 14,
-  },
   errorText: {
     textAlign: "center",
     fontSize: 13,
@@ -243,16 +185,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: AUTH_COLORS.muted,
     textAlign: "center",
-  },
-  devHint: {
-    marginTop: 4,
-    fontSize: 12,
-    fontWeight: "700",
-    color: AUTH_COLORS.violet,
-    backgroundColor: "#EAE7FF",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
   },
   footer: {
     paddingHorizontal: 22,

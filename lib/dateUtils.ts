@@ -2,12 +2,16 @@
  * Common date helper utilities.
  */
 
-export function todayISO(): string {
-  const d = new Date();
+/** Calendar date on the user's phone. `toISOString()` gives the UTC date, which is wrong near midnight. */
+export function toLocalISO(d: Date): string {
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+export function todayISO(): string {
+  return toLocalISO(new Date());
 }
 
 export function formatTimeHM(date: Date = new Date()): string {

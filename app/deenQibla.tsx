@@ -19,9 +19,9 @@ import {
   SpiritualScreenHeader,
 } from "@/components/spiritual/SpiritualPrimitives";
 import { QiblaCompassSvg } from "@/components/spiritual/figures/QiblaCompassSvg";
-import { CityPickerModal } from "@/components/spiritual/modals/CityPickerModal";
-import { computeQiblaInfo } from "@/lib/spiritual/prayerMath";
+import { compassHeading, computeQiblaInfo } from "@/lib/spiritual/prayerMath";
 import { findCityById } from "@/lib/spiritual/spiritualCatalog";
+import { rebuildSpiritualNotifications } from "@/lib/spiritual/spiritualNotifications";
 import {
   getDeenSettings,
   selectDeenCity,
@@ -33,9 +33,8 @@ export default function DeenQiblaScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [settings, setSettings] = useState<DeenSettings | null>(null);
-  const [heading, setHeading] = useState<number>(240);
+  const [magneticHeading, setHeading] = useState<number>(240);
   const [hasLiveSensor, setHasLiveSensor] = useState(false);
-  const [cityModalOpen, setCityModalOpen] = useState(false);
 
   const wasAlignedRef = useRef(false);
   const smoothedRef = useRef<number | null>(null);
@@ -65,15 +64,13 @@ export default function DeenQiblaScreen() {
         subscription = Magnetometer.addListener((data) => {
           const { x, y } = data;
           if (Math.abs(x) < 0.001 && Math.abs(y) < 0.001) return;
-          let angle = Math.atan2(y, x) * (180 / Math.PI);
-          angle = (angle - 90 + 360) % 360;
-          const compassHeading = (360 - angle) % 360;
+          const pointing = compassHeading(x, y);
 
           // Smooth circular interpolation
           if (smoothedRef.current === null) {
-            smoothedRef.current = compassHeading;
+            smoothedRef.current = pointing;
           } else {
-            const diff = ((compassHeading - smoothedRef.current + 540) % 360) - 180;
+            const diff = ((pointing - smoothedRef.current + 540) % 360) - 180;
             smoothedRef.current = (smoothedRef.current + diff * 0.22 + 360) % 360;
           }
           setHasLiveSensor(true);
@@ -89,6 +86,9 @@ export default function DeenQiblaScreen() {
       subscription?.remove();
     };
   }, []);
+
+  const declination = settings ? findCityById(settings.cityId).magneticDeclination ?? 0 : 0;
+  const heading = (magneticHeading + declination + 360) % 360;
 
   const qibla = useMemo(() => {
     if (!settings) return null;
@@ -134,7 +134,7 @@ export default function DeenQiblaScreen() {
           <Pressable
             onPress={() => {
               Haptics.selectionAsync().catch(() => {});
-              setCityModalOpen(true);
+              router.push("/deenCity" as any);
             }}
             style={styles.cityPill}
           >
@@ -164,8 +164,8 @@ export default function DeenQiblaScreen() {
           </Text>
           <Text style={styles.guidanceSub}>
             {hasLiveSensor
-              ? "The phone buzzes softly when you face it"
-              : "Live compass activates automatically on a device with a magnetometer"}
+              ? "Hold the phone flat. It buzzes softly when you face it"
+              : "This phone has no compass. Use the direction below with another compass"}
           </Text>
         </View>
 
@@ -201,19 +201,6 @@ export default function DeenQiblaScreen() {
           </Text>
         </View>
       </ScrollView>
-
-      <CityPickerModal
-        visible={cityModalOpen}
-        mode="city"
-        selectedCityId={settings.cityId}
-        selectedMethodId={settings.calculationMethod}
-        onSelectCity={async (cityId) => {
-          const next = await selectDeenCity(cityId);
-          setSettings(next);
-        }}
-        onSelectMethod={() => {}}
-        onClose={() => setCityModalOpen(false)}
-      />
     </View>
   );
 }

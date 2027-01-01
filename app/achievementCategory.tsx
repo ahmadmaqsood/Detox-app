@@ -1,3 +1,4 @@
+import { toLocalISO } from "@/lib/dateUtils";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -57,7 +58,7 @@ function getCurrentWeekSlots(
 ): Array<{ label: string; done: boolean; isToday: boolean }> {
   const byDate = new Map(entries.map((e) => [e.date, e.completionPercentage]));
   const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
+  const todayStr = toLocalISO(now);
   // Monday-based week start (0 = Mon ... 6 = Sun)
   const jsDay = now.getDay();
   const mondayOffset = jsDay === 0 ? -6 : 1 - jsDay;
@@ -67,7 +68,7 @@ function getCurrentWeekSlots(
   return WEEK_LABELS.map((label, idx) => {
     const d = new Date(monday);
     d.setDate(monday.getDate() + idx);
-    const iso = d.toISOString().slice(0, 10);
+    const iso = toLocalISO(d);
     const pct = byDate.get(iso) ?? 0;
     return {
       label,

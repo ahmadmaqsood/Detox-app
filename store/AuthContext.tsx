@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { subscribeAuth } from "@/lib/firebase";
+import { prepareUserStorage } from "@/lib/userScopedStorage";
 
 type AuthContextValue = {
   user: User | null;
@@ -25,6 +26,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
+    void prepareUserStorage().catch((err) =>
+      console.warn("Preparing local storage failed:", err),
+    );
     return subscribeAuth((u) => {
       setUser(u);
       setReady(true);

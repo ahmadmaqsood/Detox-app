@@ -2,6 +2,9 @@ import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
 import { todayISO } from "@/lib/dateUtils";
+import { isInQuietHours } from "@/lib/notificationRules";
+import { getAppSettings } from "@/lib/settings/settingsStorage";
+import { getDeenDayRules } from "@/lib/spiritual/deenDayRules";
 import {
   getGoalsOrDefaults,
   getHealthReminders,
@@ -10,10 +13,19 @@ import {
   getWaterLogsForDate,
   getActiveSleepLog,
 } from "./healthStorage";
+import { isSlotOnDay } from "./plannedMeal";
+import type { SleepLog } from "./types";
 import { ensureNotificationHandler, requestNotificationPermissions } from "@/lib/smartNotifications";
 
 const HEALTH_NOTIF_PREFIX = "health_v2_";
-const MAX_PENDING = 42; // Budgets iOS 64 pending ceiling alongside Detox (6), Urge (1) & Spiritual (14)
+/**
+ * iOS keeps 64 pending alerts for the whole app, shared with habits (11) and Deen (16).
+ * The nearest alerts are all planned; the rest of the room goes to the important ones of the
+ * days after, so reminders go on when the app isn't opened for a while.
+ */
+const DAYS_AHEAD = 7;
+const MAX_PENDING = Platform.OS === "ios" ? 36 : 130;
+const NEAREST = Platform.OS === "ios" ? 14 : 75;
 
 export const HEALTH_CHANNELS = {
   meals: "health-meals",
@@ -77,6 +89,15 @@ export async function ensureHealthNotificationSetup(): Promise<void> {
   ]).catch(() => {});
 }
 
+/** When a running night ends: the first planned wake time after going to bed. */
+export function wakeTimeOf(sleep: SleepLog): number {
+  const [h, m] = (sleep.plannedWakeTime ?? "07:00").split(":").map(Number);
+  const wake = new Date(sleep.sleptAt);
+  wake.setHours(h, m, 0, 0);
+  if (wake.getTime() <= new Date(sleep.sleptAt).getTime()) wake.setDate(wake.getDate() + 1);
+  return wake.getTime();
+}
+
 function isQuietHour(hour: number, quietStart: number, quietEnd: number): boolean {
   if (quietStart === quietEnd) return false;
   if (quietStart > quietEnd) {
@@ -96,14 +117,24 @@ interface PendingAlertItem {
   channelId: string;
   categoryIdentifier?: string;
   data: Record<string, any>;
+  /** Left out first when there isn't room: heads-ups, repeats and water. */
+  extra?: boolean;
 }
 
+let rebuilding: Promise<unknown> = Promise.resolve();
+
 /**
- * Rebuilds all Health/Diet/Fitness one-off dated notifications for the next 3 days.
- * Keeps <= 60 pending (iOS limit 64), removes logged meals, stops water after goal,
- * respects quiet hours (except wake-up alarm), and skips water if drank within 30 min.
+ * Rebuilds the dated Diet and Fitness alerts for the coming days: leaves out logged meals,
+ * stops water at the goal or right after a drink, and respects quiet hours.
+ * One rebuild at a time, so two at once can't leave double reminders.
  */
-export async function rebuildHealthNotifications(): Promise<number> {
+export function rebuildHealthNotifications(): Promise<number> {
+  const run = rebuilding.then(rebuild, rebuild);
+  rebuilding = run;
+  return run;
+}
+
+async function rebuild(): Promise<number> {
   if (Platform.OS === "web") return 0;
 
   try {
@@ -119,6 +150,12 @@ export async function rebuildHealthNotifications(): Promise<number> {
         await Notifications.cancelScheduledNotificationAsync(item.identifier).catch(() => {});
       }
     }
+
+    const appSettings = await getAppSettings();
+    if (!appSettings.notifications.allowNotifications) return 0;
+    const { mealsAndWater, workoutReminder } = appSettings.notifications;
+    const dietOn = appSettings.modules.diet && mealsAndWater;
+    const fitnessOn = appSettings.modules.fitness;
 
     const [settings, slots, todayMeals, todayWater, activeSleep, goals] = await Promise.all([
       getHealthReminders(),
@@ -136,7 +173,7 @@ export async function rebuildHealthNotifications(): Promise<number> {
 
     const alerts: PendingAlertItem[] = [];
 
-    for (let dayOffset = 0; dayOffset < 3; dayOffset++) {
+    for (let dayOffset = 0; dayOffset < DAYS_AHEAD; dayOffset++) {
       const base = new Date(now);
       base.setDate(base.getDate() + dayOffset);
       base.setSeconds(0, 0);
@@ -145,9 +182,9 @@ export async function rebuildHealthNotifications(): Promise<number> {
       const jsWd = base.getDay();
 
       // 1. Meal Alarms + Heads-up + Hourly repeat until next meal / quiet hours
-      if (settings.mealAlarmsEnabled) {
+      if (dietOn && settings.mealAlarmsEnabled) {
         const foodSlots = slots
-          .filter((s) => !s.isGymMarker && s.alarm && s.weekdays.includes(isoWd))
+          .filter((s) => !s.isGymMarker && s.alarm && isSlotOnDay(s, isoDay))
           .sort((a, b) => a.localTime.localeCompare(b.localTime));
 
         foodSlots.forEach((slot, idx) => {
@@ -161,11 +198,12 @@ export async function rebuildHealthNotifications(): Promise<number> {
           slotDate.setHours(hh, mm, 0, 0);
 
           // Heads-up (10 min before)
-          if (settings.mealHeadsUpMin > 0) {
+          if (settings.mealHeadsUpMin > 0 && slot.headsUpMin > 0) {
             const headsUp = new Date(slotDate.getTime() - settings.mealHeadsUpMin * 60_000);
             if (headsUp > now && !isQuietHour(headsUp.getHours(), settings.quietStartHour, settings.quietEndHour)) {
               alerts.push({
                 at: headsUp,
+                extra: true,
                 title: `${slot.name} in ${settings.mealHeadsUpMin} min`,
                 body: slot.items.map((i) => i.name).slice(0, 3).join(", ") || "Planned meal coming up.",
                 channelId: HEALTH_CHANNELS.meals,
@@ -197,13 +235,14 @@ export async function rebuildHealthNotifications(): Promise<number> {
               })()
             : base.getTime() + 24 * 3600_000;
 
-          if (settings.mealRepeatMin > 0) {
+          if (settings.mealRepeatMin > 0 && slot.repeatMin > 0) {
             for (let r = 1; r <= 3; r++) {
               const rep = new Date(slotDate.getTime() + r * settings.mealRepeatMin * 60_000);
               if (rep.getTime() >= nextMs) break;
               if (rep > now && !isQuietHour(rep.getHours(), settings.quietStartHour, settings.quietEndHour)) {
                 alerts.push({
                   at: rep,
+                  extra: true,
                   title: `Did you eat ${slot.name}?`,
                   body: "Tap to log it in one tap or skip.",
                   channelId: HEALTH_CHANNELS.meals,
@@ -217,7 +256,7 @@ export async function rebuildHealthNotifications(): Promise<number> {
       }
 
       // 2. Water Alerts (stop once daily goal reached; skip if drank <30 min ago)
-      if (settings.waterEnabled && !(dayOffset === 0 && todayWaterMl >= goals.waterGoalMl)) {
+      if (dietOn && settings.waterEnabled && !(dayOffset === 0 && todayWaterMl >= goals.waterGoalMl)) {
         const scheduledWaterHours = new Set<number>();
         const stepMin = Math.max(45, settings.waterIntervalMin || 60);
         for (let m = settings.waterStartHour * 60; m <= settings.waterEndHour * 60; m += stepMin) {
@@ -233,6 +272,7 @@ export async function rebuildHealthNotifications(): Promise<number> {
           scheduledWaterHours.add(wh);
           alerts.push({
             at: wt,
+            extra: true,
             title: "Time for water",
             body: `Goal: ${goals.waterGoalMl} ml. Tap a quick size to log.`,
             channelId: HEALTH_CHANNELS.water,
@@ -253,8 +293,9 @@ export async function rebuildHealthNotifications(): Promise<number> {
           }
           alerts.push({
             at: wt,
+            extra: true,
             title: "Hydration check",
-            body: `Extra rest-day nudge — goal is ${goals.waterGoalMl} ml.`,
+            body: `Time for one more glass. Your goal is ${goals.waterGoalMl} ml.`,
             channelId: HEALTH_CHANNELS.water,
             categoryIdentifier: "water_alert",
             data: { healthTag: `${HEALTH_NOTIF_PREFIX}water_extra_${isoDay}_${extraHr}`, screen: "water" },
@@ -263,14 +304,15 @@ export async function rebuildHealthNotifications(): Promise<number> {
       }
 
       // 3. Bedtime Reminder (skips today if already sleeping)
-      if (settings.bedtimeEnabled && !(dayOffset === 0 && activeSleep)) {
+      if (fitnessOn && settings.bedtimeEnabled && !(dayOffset === 0 && activeSleep)) {
         const bt = new Date(base);
         bt.setHours(settings.bedtimeHour, settings.bedtimeMinute, 0, 0);
-        if (bt > now && !isQuietHour(bt.getHours(), settings.quietStartHour, settings.quietEndHour)) {
+        // The user chose this time, so quiet hours don't silence it
+        if (bt > now) {
           alerts.push({
             at: bt,
             title: "Wind down for sleep",
-            body: "Aim for 7+ hours tonight. Tap before you sleep.",
+            body: `Aim for ${Math.round(goals.sleepGoalMin / 6) / 10} hours tonight. Tap before you sleep.`,
             channelId: HEALTH_CHANNELS.sleep,
             categoryIdentifier: "bedtime_alert",
             data: { healthTag: `${HEALTH_NOTIF_PREFIX}bed_${isoDay}`, screen: "sleepNight" },
@@ -279,7 +321,7 @@ export async function rebuildHealthNotifications(): Promise<number> {
       }
 
       // 4. Wake-up Alarm (NEVER blocked by quiet hours!)
-      if (settings.wakeEnabled) {
+      if (fitnessOn && settings.wakeEnabled) {
         const wk = new Date(base);
         wk.setHours(settings.wakeHour, settings.wakeMinute, 0, 0);
         if (wk > now) {
@@ -295,7 +337,7 @@ export async function rebuildHealthNotifications(): Promise<number> {
       }
 
       // 5. Weekly Weigh-in (Friday 7:00 AM default)
-      if (settings.weighInEnabled && jsWd === settings.weighInWeekday) {
+      if (fitnessOn && settings.weighInEnabled && jsWd === settings.weighInWeekday) {
         const wi = new Date(base);
         wi.setHours(settings.weighInHour, 0, 0, 0);
         if (wi > now) {
@@ -309,7 +351,25 @@ export async function rebuildHealthNotifications(): Promise<number> {
         }
       }
 
-      // 6. Weekly Coach Report (Sunday 8:00 PM default)
+      // 6. Workout, 30 minutes before the gym marker in the meal plan
+      if (fitnessOn && workoutReminder) {
+        for (const gym of slots.filter((s) => s.isGymMarker && s.weekdays.includes(isoWd))) {
+          const [gh, gm] = gym.localTime.split(":").map((x) => Number(x) || 0);
+          const at = new Date(base);
+          at.setHours(gh, gm - 30, 0, 0);
+          if (at > now) {
+            alerts.push({
+              at,
+              title: "Workout in 30 minutes",
+              body: "Get your water and shoes ready.",
+              channelId: HEALTH_CHANNELS.coach,
+              data: { healthTag: `${HEALTH_NOTIF_PREFIX}gym_${gym.id}_${isoDay}`, route: "/fitWorkout" },
+            });
+          }
+        }
+      }
+
+      // 7. Weekly Coach Report (Sunday 8:00 PM default)
       if (settings.weeklyReportEnabled && jsWd === settings.weeklyReportWeekday) {
         const wr = new Date(base);
         wr.setHours(settings.weeklyReportHour, 0, 0, 0);
@@ -325,8 +385,38 @@ export async function rebuildHealthNotifications(): Promise<number> {
       }
     }
 
-    alerts.sort((a, b) => a.at.getTime() - b.at.getTime());
-    const toSchedule = alerts.slice(0, MAX_PENDING);
+    // App-wide quiet hours apply on top of the health ones; the wake-up alarm always rings.
+    // While fasting, food and water wait for iftar. At prayer time the rest waits a few minutes.
+    const deen = await getDeenDayRules();
+    const foodAndWater: string[] = [HEALTH_CHANNELS.meals, HEALTH_CHANNELS.water];
+    const ownTime = (a: PendingAlertItem) =>
+      a.data.screen === "sleepMorning" || a.data.screen === "sleepNight";
+    const asleepUntil = activeSleep ? wakeTimeOf(activeSleep) : 0;
+    const allowed = alerts
+      .filter((a) => !(foodAndWater.includes(a.channelId) && a.at.getTime() < asleepUntil))
+      .filter(
+        (a) =>
+          ownTime(a) ||
+          (!isInQuietHours(appSettings, a.at.getHours(), a.at.getMinutes()) &&
+            !(foodAndWater.includes(a.channelId) && deen.isFastingAt(a.at))),
+      )
+      .map((a) => (ownTime(a) ? a : { ...a, at: deen.afterPrayer(a.at) }));
+    allowed.sort((a, b) => a.at.getTime() - b.at.getTime());
+    const later = allowed.slice(NEAREST).filter((a) => !a.extra);
+    const toSchedule = [...allowed.slice(0, NEAREST), ...later].slice(0, MAX_PENDING - 1);
+    const last = toSchedule.length > 0 ? toSchedule.at(-1)!.at : null;
+    if (last && (dietOn || fitnessOn)) {
+      const at = new Date(last);
+      at.setDate(at.getDate() + 1);
+      at.setHours(11, 0, 0, 0);
+      toSchedule.push({
+        at,
+        title: "Your reminders are paused",
+        body: "Open the app once and they start again.",
+        channelId: HEALTH_CHANNELS.coach,
+        data: { healthTag: `${HEALTH_NOTIF_PREFIX}paused`, screen: "diet" },
+      });
+    }
 
     for (const item of toSchedule) {
       await Notifications.scheduleNotificationAsync({

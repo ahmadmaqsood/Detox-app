@@ -12,6 +12,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { QuickAddSheet } from "@/components/navigation/QuickAddSheet";
+import { useAppSettings } from "@/store/AppSettingsContext";
 import { SPIRITUAL_COLORS } from "@/lib/spiritual/spiritualTheme";
 
 type TabKey = "today" | "challenges" | "coach" | "profile";
@@ -55,6 +56,9 @@ function isTabKey(name: string): name is TabKey {
 export function GlassTabBar(props: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const modules = useAppSettings()?.modules;
+  const isTabOn = (key: TabKey) =>
+    key === "challenges" || key === "coach" ? modules?.[key] !== false : true;
 
   return (
     <>
@@ -66,7 +70,7 @@ export function GlassTabBar(props: BottomTabBarProps) {
         ]}
       >
         <View style={styles.bar}>
-          {TAB_ORDER.slice(0, 2).map((key) => (
+          {TAB_ORDER.slice(0, 2).filter(isTabOn).map((key) => (
             <TabItem key={key} tabKey={key} {...props} />
           ))}
 
@@ -87,7 +91,7 @@ export function GlassTabBar(props: BottomTabBarProps) {
             <Ionicons name="add" size={28} color={SPIRITUAL_COLORS.mintInk} />
           </Pressable>
 
-          {TAB_ORDER.slice(2).map((key) => (
+          {TAB_ORDER.slice(2).filter(isTabOn).map((key) => (
             <TabItem key={key} tabKey={key} {...props} />
           ))}
         </View>

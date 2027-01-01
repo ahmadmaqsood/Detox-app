@@ -1,7 +1,9 @@
+import { toLocalISO } from "@/lib/dateUtils";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useEffect, useState } from "react";
 import {
+  Dimensions,
   Modal,
   Pressable,
   ScrollView,
@@ -104,7 +106,7 @@ export function MealScanOverlay({
   const spinDeg = Math.round(t * 420) % 360;
 
   return (
-    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent>
+    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent>
       <View
         style={[
           styles.darkRoot,
@@ -257,12 +259,20 @@ export function MealScanOverlay({
 // ─── Screens 4 & 5: MealResult / MealOver (1200ms cubic ease-out) ───
 const LOG_AS_SLOTS = ["Breakfast", "Lunch", "Snack", "Dinner"];
 
+function usualMealNow(): string {
+  const hour = new Date().getHours();
+  if (hour >= 4 && hour < 11) return "Breakfast";
+  if (hour >= 11 && hour < 16) return "Lunch";
+  return hour >= 16 && hour < 19 ? "Snack" : "Dinner";
+}
+
 export function MealResultModal({
   visible,
   draft,
   leftBeforeKcal,
   targetKcal = 1870,
   slots,
+  preferredSlot,
   onClose,
   onConfirmLog,
 }: {
@@ -271,6 +281,8 @@ export function MealResultModal({
   leftBeforeKcal: number;
   targetKcal?: number;
   slots: MealSlot[];
+  /** The planned meal this one replaces, if any. */
+  preferredSlot?: string | null;
   onClose: () => void;
   onConfirmLog: (meal: Omit<MealRecord, "id" | "createdAt" | "updatedAt">) => void;
 }) {
@@ -281,6 +293,7 @@ export function MealResultModal({
 
   useEffect(() => {
     if (!draft) return;
+    setSlotName(preferredSlot ?? usualMealNow());
     setItems(
       draft.items.map((it) => {
         const m = computeItemMacros(
@@ -317,7 +330,7 @@ export function MealResultModal({
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [draft]);
+  }, [draft, preferredSlot]);
 
   const totals = sumMealTotals(items);
   const eatenAlready = Math.max(0, targetKcal - leftBeforeKcal);
@@ -331,7 +344,8 @@ export function MealResultModal({
     Haptics.selectionAsync().catch(() => { });
     setK(1);
     setItems((prev) =>
-      prev.map((it) => {
+      // Taking the last grams off removes a food that isn't there
+      (delta < 0 && prev.length > 1 ? prev.filter((it) => it.id !== id || it.grams > 25) : prev).map((it) => {
         if (it.id !== id) return it;
         const nextG = Math.max(10, Math.min(2500, it.grams + delta));
         const m = computeItemMacros(
@@ -371,6 +385,11 @@ export function MealResultModal({
   };
 
   if (!draft) return null;
+
+  const logAs =
+    preferredSlot && !LOG_AS_SLOTS.includes(preferredSlot)
+      ? [preferredSlot, ...LOG_AS_SLOTS]
+      : LOG_AS_SLOTS;
 
   const dishKind: DishVisualKind = resolveDishVisual(draft.dishName, items);
   const eatenPct = targetKcal > 0 ? Math.min(100, (eatenAlready / targetKcal) * 100) : 0;
@@ -442,8 +461,8 @@ export function MealResultModal({
                 <View style={{ flex: 1 }}>
                   <Text style={styles.itemName}>{it.name}</Text>
                   <Text style={styles.itemMeta}>
-                    {Math.round(it.kcal)} kcal, {it.isEstimate ? "guessed" : "from DB"}
-                  </Text>``
+                    {Math.round(it.kcal)} kcal, {it.isEstimate ? "estimated" : "from the food list"}
+                  </Text>
                 </View>
                 <Pressable onPress={() => adjustGrams(it.id, -25)} style={styles.stepCircle}>
                   <Ionicons name="remove" size={18} color={HEALTH_COLORS.primarySoftInk} />
@@ -513,7 +532,7 @@ export function MealResultModal({
           <View style={{ gap: 8 }}>
             <Text style={styles.cardHeading}>Log as</Text>
             <View style={styles.segTrack}>
-              {LOG_AS_SLOTS.map((name) => (
+              {logAs.map((name) => (
                 <Pressable
                   key={name}
                   onPress={() => {
@@ -540,7 +559,7 @@ export function MealResultModal({
                 slotName,
                 title: draft.dishName || items[0]?.name || "Meal",
                 eatenAt: new Date().toISOString(),
-                localDate: new Date().toISOString().slice(0, 10),
+                localDate: toLocalISO(new Date()),
                 source: draft.source,
                 status: "eaten",
                 kcal: totals.kcal,
@@ -613,7 +632,7 @@ export function MealLoggedOverlay({
   const sparkOp = u < 0.15 ? u * 6 : Math.max(0, 1 - u);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent>
+    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent>
       <View
         style={[
           styles.darkRoot,
@@ -699,7 +718,7 @@ export function MealLoggedOverlay({
           <View style={styles.loggedCoach}>
             <CoachFigure size={48} talking={u < 0.8} />
             <Text style={styles.loggedCoachText}>
-              Strong meal (+{kcal} kcal). Remaining alerts for this slot are cancelled automatically.
+              {kcal} calories added. No more reminders for this meal today.
             </Text>
           </View>
         </View>
@@ -715,7 +734,8 @@ export function MealLoggedOverlay({
 }
 
 const styles = StyleSheet.create({
-  darkRoot: { flex: 1, paddingHorizontal: 20 },
+  // On Android the modal is measured shorter than the screen and the page shows below it.
+  darkRoot: { flex: 1, minHeight: Dimensions.get("screen").height, paddingHorizontal: 20 },
   darkHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   darkClose: {
     width: 42,

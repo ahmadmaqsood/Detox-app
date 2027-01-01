@@ -27,6 +27,7 @@ import Svg, { Circle, Defs, RadialGradient, Stop } from "react-native-svg";
 import { AthleteFigure } from "@/components/urge/figures/AthleteFigure";
 import { BreathFigure } from "@/components/urge/figures/BreathFigure";
 import { PrayerFigure } from "@/components/urge/figures/PrayerFigure";
+import { HowItWorksView } from "@/components/urge/HowItWorksView";
 import { IntensitySlider } from "@/components/urge/IntensitySlider";
 import { LeaveUrgeSheet } from "@/components/urge/LeaveUrgeSheet";
 import { RecheckView } from "@/components/urge/RecheckView";
@@ -88,7 +89,14 @@ import type {
 import { useFocusLock } from "@/store/FocusContext";
 import { useMode } from "@/store/ModeContext";
 
-type Stage = "intro" | "checkin" | "protocol" | "step" | "recheck" | "resisted";
+type Stage =
+  | "intro"
+  | "checkin"
+  | "protocol"
+  | "how_it_works"
+  | "step"
+  | "recheck"
+  | "resisted";
 
 const LOCATION_MODES: { value: Mode; label: string }[] = [
   { value: "home", label: "Home" },
@@ -1078,49 +1086,205 @@ export default function UrgeModeScreen() {
               <Ionicons name="close" size={20} color={p.textPrimary} />
             </Pressable>
             <Text style={[styles.topTitle, { color: p.textPrimary }]}>
-              Your protocol
+              Your plan
             </Text>
-            <View
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setStage("how_it_works");
+              }}
+              hitSlop={12}
+              accessibilityLabel="How the plan works"
               style={[
-                styles.statusPill,
-                { backgroundColor: p.pillBg, borderColor: p.pillBorder },
+                styles.circleBtn,
+                { backgroundColor: p.iconBtnBg, borderColor: p.iconBtnBorder },
               ]}
             >
-              <Text style={[styles.statusPillText, { color: p.textPrimary }]}>
-                {remainingMinutes} min left
-              </Text>
-            </View>
+              <Ionicons name="help" size={18} color={p.textPrimary} />
+            </Pressable>
           </View>
 
           <ScrollView
             contentContainerStyle={styles.protocolScroll}
             showsVerticalScrollIndicator={false}
           >
-            <UrgeWaveCard
-              startIntensity={intensity}
-              currentIntensity={currentStrength}
-              waveMinutes={previewPlan.waveMinutes}
-              p={p}
-            />
+            {/* Live Adjustable Urge Now Card */}
+            {(() => {
+              const strengthVal = Math.max(1, Math.min(10, currentStrength));
+              const tierLabel =
+                strengthVal <= 4
+                  ? "Mild"
+                  : strengthVal <= 7
+                    ? "Medium"
+                    : "Strong";
+              const tierColor =
+                strengthVal <= 4
+                  ? "#5CE1B8"
+                  : strengthVal <= 7
+                    ? "#F5B94C"
+                    : "#F2746B";
 
-            <View style={{ gap: 8 }}>
+              const adjustStrength = (delta: number) => {
+                const next = Math.max(1, Math.min(10, strengthVal + delta));
+                if (next === strengthVal) return;
+                Haptics.selectionAsync().catch(() => {});
+                if (completedStepIds.length === 0) {
+                  setIntensity(next);
+                  const rebuilt = buildSmartUrgePlan({
+                    triggers,
+                    intensity: next,
+                    location,
+                    supportContact,
+                    pastSessions,
+                  });
+                  setActivePlanSteps(rebuilt.steps);
+                  setSparePool(rebuilt.spare);
+                } else {
+                  setReportedStrength(next);
+                }
+              };
+
+              return (
+                <View
+                  style={[
+                    styles.urgeNowCard,
+                    { backgroundColor: p.card, borderColor: p.cardBorder },
+                  ]}
+                >
+                  <View style={styles.urgeNowTopRow}>
+                    <View>
+                      <Text
+                        style={[
+                          styles.urgeNowCaption,
+                          { color: p.textSecondary },
+                        ]}
+                      >
+                        Urge now
+                      </Text>
+                      <View style={styles.urgeNowValRow}>
+                        <Text style={[styles.urgeNowNum, { color: tierColor }]}>
+                          {strengthVal}
+                        </Text>
+                        <Text
+                          style={[styles.urgeNowTier, { color: tierColor }]}
+                        >
+                          {tierLabel}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.stepperRow}>
+                      <Pressable
+                        onPress={() => adjustStrength(-1)}
+                        hitSlop={8}
+                        style={[
+                          styles.stepperBtn,
+                          {
+                            backgroundColor: p.iconBtnBg,
+                            borderColor: p.iconBtnBorder,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name="remove"
+                          size={18}
+                          color={p.textPrimary}
+                        />
+                      </Pressable>
+                      <Pressable
+                        onPress={() => adjustStrength(1)}
+                        hitSlop={8}
+                        style={[
+                          styles.stepperBtn,
+                          {
+                            backgroundColor: p.iconBtnBg,
+                            borderColor: p.iconBtnBorder,
+                          },
+                        ]}
+                      >
+                        <Ionicons name="add" size={18} color={p.textPrimary} />
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  {/* 10-segment strength bar */}
+                  <View style={styles.segBarRow}>
+                    {Array.from({ length: 10 }).map((_, i) => (
+                      <View
+                        key={i}
+                        style={[
+                          styles.segBarItem,
+                          {
+                            backgroundColor:
+                              i < strengthVal ? tierColor : p.track,
+                          },
+                        ]}
+                      />
+                    ))}
+                  </View>
+
+                  <Text
+                    style={[styles.urgeNowSub, { color: p.textSecondary }]}
+                  >
+                    Do them in order. Most urges fade in 15 to 20 minutes.
+                  </Text>
+                </View>
+              );
+            })()}
+
+            <View style={{ gap: 10 }}>
               <View style={styles.planHeaderRow}>
                 <Text style={[styles.planTitle, { color: p.textPrimary }]}>
-                  {previewPlan.tierTitle}
+                  {planSteps.length} steps for you
                 </Text>
                 <Text style={[styles.planCount, { color: p.textSecondary }]}>
-                  {completedStepIds.length} of {planSteps.length} done
+                  About {remainingMinutes} min
                 </Text>
               </View>
-              <StepProgressBar
-                total={planSteps.length}
-                completedIndices={completedIndices}
-                activeIndex={firstPendingIdx >= 0 ? firstPendingIdx : undefined}
-                p={p}
-              />
-              <Text style={[styles.planExplanation, { color: p.textSecondary }]}>
-                {previewPlan.tuningSummary}
-              </Text>
+
+              {/* Context tags row: Place + Triggers */}
+              <View style={styles.contextTagsRow}>
+                <View
+                  style={[
+                    styles.contextTag,
+                    {
+                      backgroundColor: p.cardSubtle,
+                      borderColor: p.cardBorder,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[styles.contextTagText, { color: p.textSecondary }]}
+                  >
+                    {LOCATION_MODES.find((m) => m.value === location)?.label ??
+                      location}
+                  </Text>
+                </View>
+                {triggers.slice(0, 3).map((tKey) => {
+                  const found = URGE_TRIGGERS.find((u) => u.key === tKey);
+                  return (
+                    <View
+                      key={tKey}
+                      style={[
+                        styles.contextTag,
+                        {
+                          backgroundColor: p.cardSubtle,
+                          borderColor: p.cardBorder,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.contextTagText,
+                          { color: p.textSecondary },
+                        ]}
+                      >
+                        {found?.label ?? tKey}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
             </View>
 
             {/* Step Cards */}
@@ -1360,6 +1524,15 @@ export default function UrgeModeScreen() {
             </Pressable>
           </View>
         </Animated.View>
+      )}
+
+      {/* ─── SCREEN 4: HOW THE PLAN WORKS ─────────────────────── */}
+      {stage === "how_it_works" && (
+        <HowItWorksView
+          supportContactName={supportContact.name}
+          p={p}
+          onBack={() => setStage("protocol")}
+        />
       )}
 
       {/* ─── SCREENS 6–10: ACTIVE STEP VIEWS ──────────────────── */}
@@ -1702,6 +1875,77 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     paddingBottom: 24,
     gap: 15,
+  },
+  urgeNowCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 16,
+    gap: 12,
+  },
+  urgeNowTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  urgeNowCaption: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  urgeNowValRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 8,
+    marginTop: 2,
+  },
+  urgeNowNum: {
+    fontSize: 32,
+    fontWeight: "800",
+    letterSpacing: -0.6,
+  },
+  urgeNowTier: {
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  stepperRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  stepperBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  segBarRow: {
+    flexDirection: "row",
+    gap: 5,
+  },
+  segBarItem: {
+    flex: 1,
+    height: 6,
+    borderRadius: 3,
+  },
+  urgeNowSub: {
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  contextTagsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 7,
+  },
+  contextTag: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  contextTagText: {
+    fontSize: 12,
+    fontWeight: "600",
   },
   planHeaderRow: {
     flexDirection: "row",

@@ -357,6 +357,12 @@ export const styles = StyleSheet.create({
     marginTop: 4,
     fontWeight: "500",
   },
+  stepRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 22,
+  },
   miniBarRow: {
     flexDirection: "row",
     gap: 3,

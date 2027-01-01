@@ -13,7 +13,8 @@ export type CalculationMethodId =
   | "isna"
   | "umm_al_qura"
   | "egypt"
-  | "dubai";
+  | "dubai"
+  | "jafari";
 
 export type AsrJuristic = "hanafi" | "standard";
 
@@ -29,7 +30,9 @@ export interface CityLocation {
   country: string;
   lat: number;
   lng: number;
-  timezoneOffsetHours: number; // e.g. +5 for Pakistan
+  timezoneOffsetHours: number; // standard time, e.g. +5 for Pakistan
+  timeZone: string; // IANA name, for summer time
+  magneticDeclination?: number; // degrees east of true north, where it is large
   defaultMethod: CalculationMethodId;
   defaultAsr: AsrJuristic;
 }
@@ -37,7 +40,7 @@ export interface CityLocation {
 export interface DeenSettings {
   muslimModeEnabled: boolean;
   cityId: string;
-  customCityName?: string;
+  customCityName?: string | null; // null, not missing: a missing value would stay in the cloud
   lat: number;
   lng: number;
   timezoneOffsetHours: number;
@@ -50,8 +53,13 @@ export interface DeenSettings {
   quietPhoneMinutes: number; // default 10
   hijriOffsetDays: number; // -2 .. +2
   ramadanModeEnabled: boolean;
+  sehriSirenEnabled: boolean; // 30-second siren when sehri ends on a fasting day
+  iftarSirenEnabled: boolean; // and when it is time to break the fast
   ramadanStartIso: string | null; // user-confirmed moon sighting start date YYYY-MM-DD (or null => auto estimate)
   excusedDaysEnabled: boolean;
+  excusedRanges: { from: string; to: string | null }[]; // days Namaz is left out of the score
+  prayerAdjustMin: Partial<Record<PrayerName, number>>; // minutes, to match the user's masjid
+  useMyLocation: boolean; // lat/lng are the phone's area, and its clock is used
   keepWorshipPrivate: boolean;
   travelModeEnabled: boolean;
   updatedAt: number;
@@ -65,6 +73,7 @@ export interface PrayerLogEntry {
   fardRakat: number;
   isQasr: boolean;
   loggedAt: number;
+  fromHabit?: boolean; // added by ticking a Namaz habit; unticking it takes this back
 }
 
 export interface DailyPrayerRecord {
@@ -92,6 +101,7 @@ export interface QuranState {
   dailyPageGoal: number; // default 9
   khatamTargetIso: string | null;
   pagesByDate: Record<string, number>; // YYYY-MM-DD -> pages read
+  habitPagesByDate: Record<string, number>; // the part of those that came from a Quran habit
   memorisingSurah: string;
   memorisingDoneAyat: number;
   memorisingTotalAyat: number;
@@ -115,12 +125,26 @@ export interface AdhkarDayRecord {
   updatedAt: number;
 }
 
+export type FidyaReason = "ill" | "old" | "heal" | "nurse";
+
+/** Fidya the user has given instead of making fasts up. */
+export interface FidyaRecord {
+  year: number; // Hijri year it was given in
+  reason: FidyaReason;
+  days: number;
+  way: "cash" | "meal";
+  rate: string; // money for one day
+  given: boolean;
+  lowered: number; // how many make-up fasts it took off, to put back if undone
+}
+
 export interface FastingState {
   makeupTotal: number; // user-declared make-up fasts owed (starts 0 for brand-new user)
   makeupDone: number;
   plannedSunnahDates: string[]; // YYYY-MM-DD dates user toggled to fast
   completedFastDates: string[]; // non-Ramadan fasts completed
   excusedFastDates: string[];
+  fidya?: FidyaRecord;
   sehriMealNote: string;
   iftarMealNote: string;
   updatedAt: number;
@@ -145,21 +169,24 @@ export interface RamadanState {
   seasonYear: number;
   moonConfirmed: boolean;
   startDateIso: string | null;
+  finished?: boolean; // the user ended Ramadan mode on Eid
   fastDays: Record<number, FastDayStatus>; // 1..30 -> 0 | 1 | 2 | 3
   dailyChecklists: Record<string, Record<number, boolean>>; // YYYY-MM-DD -> { 0..5: bool }
   waterByDate: Record<string, number>; // YYYY-MM-DD -> 0..8 glasses
   sehriAlarmEnabled: boolean;
-  sehriAlarmTime: string; // "05:00"
-  workoutTimeLabel: string; // "9:15 PM"
+  sehriMinutesBefore: number; // the sehri alarm rings this long before Fajr
   customMeals: RamadanMealSlot[];
   taraweehTarget: 20 | 8;
   taraweehByDate: Record<string, number>; // YYYY-MM-DD -> rakat prayed
   juzSlotsByDate: Record<string, boolean[]>; // YYYY-MM-DD -> 5 prayer booleans (4 pages each)
   lastTenChecklists: Record<string, boolean>; // `${night}-${itemIdx}` -> bool
   itikafModeEnabled: boolean;
+  itikafStartedDetox?: boolean; // Detox was off before, so switch it off again afterwards
   duaList: string[];
   eidChecklist: Record<number, boolean>; // 0..5 -> bool
   shawwalFastsDone: boolean[]; // length 6
+  /** Totals of earlier Ramadans, kept for badges when a new one starts. */
+  past?: { fasts: number; tahajjud: number; sadaqah: number };
   updatedAt: number;
 }
 

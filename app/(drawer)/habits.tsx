@@ -22,6 +22,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { HabitIconView } from "@/components/HabitIconView";
 import {
   IconTile,
   SpiritualCard,
@@ -31,6 +32,8 @@ import {
   SpiritualToggle,
 } from "@/components/spiritual/SpiritualPrimitives";
 import { deleteHabit, getAllHabits } from "@/lib/firestoreDatabase";
+import { HABIT_SOURCE_LABEL, habitSource } from "@/lib/habitLink";
+import { noticeSavedLater } from "@/lib/savedLater";
 import {
   getPausedHabitsMeta,
   toggleHabitPaused,
@@ -40,10 +43,10 @@ import {
   SPIRITUAL_COLORS,
   SPIRITUAL_RADII,
 } from "@/lib/spiritual/spiritualTheme";
-import type { Habit, LifeArea } from "@/lib/types";
+import { parseHabitIcon, type Habit, type LifeArea, type Mode } from "@/lib/types";
 import { useMode } from "@/store/ModeContext";
 
-type PlaceTab = "hostel" | "home" | "travel";
+type PlaceTab = Mode;
 
 function getHabitTileVisual(habit: Habit): {
   icon: keyof typeof Ionicons.glyphMap;
@@ -172,19 +175,10 @@ function getHabitSubtitle(
     const pausedIso = pausedMeta[habit.id];
     return pausedIso ? `Paused since ${formatDayMonth(pausedIso)}` : "Paused";
   }
-  const lower = habit.name.toLowerCase();
-  if (habit.lifeArea === "spiritual" || lower.includes("namaz") || lower.includes("quran")) {
-    return habit.targetPerDay > 1
-      ? `${habit.targetPerDay} a day, from Deen`
-      : "From Deen";
-  }
-  if (habit.lifeArea === "physical" || lower.includes("exercise") || lower.includes("gym")) {
-    return "From Fitness";
-  }
-  if (habit.lifeArea === "learning" || lower.includes("study") || lower.includes("focus")) {
-    return habit.targetPerDay > 1
-      ? `${habit.targetPerDay} a day, from Focus`
-      : "From Focus";
+  const source = habitSource(habit.name);
+  if (source) {
+    const from = HABIT_SOURCE_LABEL[source];
+    return habit.targetPerDay > 1 ? `${habit.targetPerDay} a day, from ${from}` : `From ${from}`;
   }
   if (habit.timeSlot && habit.timeSlot !== "anytime") {
     const slotMap: Record<string, string> = {
@@ -203,10 +197,7 @@ export default function MyHabitsScreen() {
   const insets = useSafeAreaInsets();
   const { mode: currentMode } = useMode();
 
-  const initialTab: PlaceTab =
-    currentMode === "home" || currentMode === "travel" ? currentMode : "hostel";
-
-  const [tab, setTab] = useState<PlaceTab>(initialTab);
+  const [tab, setTab] = useState<PlaceTab>(currentMode);
   const [habits, setHabits] = useState<Habit[]>([]);
   const [pausedMeta, setPausedMeta] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
@@ -215,11 +206,14 @@ export default function MyHabitsScreen() {
   const load = useCallback(async () => {
     try {
       const [all, meta] = await Promise.all([
-        getAllHabits().catch(() => [] as Habit[]),
+        getAllHabits(undefined, false, true), // paused habits too, so they can be resumed
         getPausedHabitsMeta(),
       ]);
       setHabits(all);
       setPausedMeta(meta);
+    } catch (err) {
+      console.warn("Failed to load habits:", err);
+      Alert.alert("Couldn't load your habits", "Check your connection, then pull down to try again.");
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -250,8 +244,16 @@ export default function MyHabitsScreen() {
     setHabits((prev) =>
       prev.map((h) => (h.id === habit.id ? { ...h, archived: willPause } : h)),
     );
-    const nextMeta = await toggleHabitPaused(habit, willPause);
-    setPausedMeta(nextMeta);
+    try {
+      setPausedMeta(await toggleHabitPaused(habit, willPause));
+    } catch (err) {
+      if (noticeSavedLater(err)) return;
+      console.warn("Failed to pause or resume habit:", err);
+      setHabits((prev) =>
+        prev.map((h) => (h.id === habit.id ? { ...h, archived: habit.archived } : h)),
+      );
+      Alert.alert("Not saved", "Check your connection and try again.");
+    }
   };
 
   const handleLongPressDelete = (habit: Habit) => {
@@ -265,8 +267,17 @@ export default function MyHabitsScreen() {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
-            await deleteHabit(habit.id).catch(() => { });
-            setHabits((prev) => prev.filter((h) => h.id !== habit.id));
+            try {
+              await deleteHabit(habit.id);
+              setHabits((prev) => prev.filter((h) => h.id !== habit.id));
+            } catch (err) {
+              if (noticeSavedLater(err)) {
+                setHabits((prev) => prev.filter((h) => h.id !== habit.id));
+                return;
+              }
+              console.warn("Failed to delete habit:", err);
+              Alert.alert("Not deleted", "Check your connection and try again.");
+            }
           },
         },
       ],
@@ -286,7 +297,7 @@ export default function MyHabitsScreen() {
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
-              router.push("/addHabit" as any);
+              router.push(`/addHabit?mode=${tab}` as any);
             }}
             accessibilityRole="button"
             accessibilityLabel="Add new habit"
@@ -317,13 +328,14 @@ export default function MyHabitsScreen() {
           />
         }
       >
-        {/* 3-Tab Segmented Control: Hostel | Home | Travel (NO Office) */}
+        {/* One tab per place */}
         <SpiritualSegmentedControl<PlaceTab>
           value={tab}
           onChange={setTab}
           options={[
             { value: "hostel", label: "Hostel" },
             { value: "home", label: "Home" },
+            { value: "office", label: "Office" },
             { value: "travel", label: "Travel" },
           ]}
         />
@@ -365,7 +377,13 @@ export default function MyHabitsScreen() {
                     onLongPress={() => handleLongPressDelete(habit)}
                     style={[styles.habitRow, isPaused && { opacity: 0.68 }]}
                   >
-                    <IconTile icon={vis.icon} bg={vis.bg} color={vis.color} />
+                    {habit.customLook ? (
+                      <View style={[styles.customIcon, { backgroundColor: habit.color + "20" }]}>
+                        <HabitIconView icon={parseHabitIcon(habit.icon)} color={habit.color} size={20} />
+                      </View>
+                    ) : (
+                      <IconTile icon={vis.icon} bg={vis.bg} color={vis.color} />
+                    )}
                     <View style={{ flex: 1 }}>
                       <Text numberOfLines={1} style={styles.habitTitle}>
                         {habit.name}
@@ -387,17 +405,27 @@ export default function MyHabitsScreen() {
         )}
 
         {/* Bottom Blue Auto-Tick Info Banner */}
-        <View style={styles.infoBanner}>
-          <Text style={styles.infoBannerText}>
-            Habits marked "from Deen", "from Fitness" or "from Focus" tick themselves when you finish them there.
-          </Text>
-        </View>
+        {visibleHabits.some((h) => !h.archived && habitSource(h.name)) ? (
+          <View style={styles.infoBanner}>
+            <Text style={styles.infoBannerText}>
+              Habits marked "from Deen", "Fitness", "Focus" or "Diet" tick themselves when you log
+              them there. You can still tick them by hand.
+            </Text>
+          </View>
+        ) : null}
       </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  customIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: SPIRITUAL_RADII.tile,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   root: {
     flex: 1,
     backgroundColor: SPIRITUAL_COLORS.lightBg,

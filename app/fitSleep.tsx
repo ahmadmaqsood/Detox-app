@@ -1,23 +1,31 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useState } from "react";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
 import { SleeperFigure } from "@/components/health/figures/SleeperFigure";
 import { DarkStageBg } from "@/components/health/HealthPrimitives";
-import { todayISO } from "@/lib/dateUtils";
-import { SHORT_SLEEP_THRESHOLD_MIN } from "@/lib/health/calculations";
-import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
+import { GoalStepper } from "@/components/health/GoalStepper";
+import { toLocalISO } from "@/lib/dateUtils";
 import {
+  MAX_VALID_SLEEP_MIN,
+  SHORT_SLEEP_THRESHOLD_MIN,
+  sleepByNight,
+} from "@/lib/health/calculations";
+import { rebuildHealthNotifications, wakeTimeOf } from "@/lib/health/healthNotifications";
+import {
+  deleteSleepLog,
   getActiveSleepLog,
   getAllSleepLogs,
+  getGoalsOrDefaults,
   getHealthReminders,
   makeId,
   saveHealthReminders,
   saveSleepLog,
+  setSleepGoal,
   startSleepLog,
 } from "@/lib/health/healthStorage";
 import type { SleepFeel, SleepLog } from "@/lib/health/types";
@@ -62,7 +70,7 @@ function weekdayLetter(isoDate: string): string {
 /**
  * 1:1 port of prototype `SleepNight.dc.html` & `SleepMorning.dc.html`:
  * - Night: full-width Sleeper hero w/ bottom fade, "Ready to sleep?" + live duration check,
- *   glass card (Now + ±10 min Wake stepper), "Good night" asleep big clock + "I'm awake"
+ *   glass card (Now + ±10 min Wake stepper), last night, "Good night" asleep big clock + "I'm awake"
  * - Morning: full-bleed rounded-bottom Sleeper hero, "Good morning. You slept",
  *   editable Slept at / Woke at ±5 min card (#eae6fd buttons), Last 7 nights 3-color bar chart
  *   with dashed 7h goal line, Tired/Okay/Rested (#4f3eef active), "Save my sleep"
@@ -71,51 +79,71 @@ export default function FitSleepScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const [active, setActive] = useState<SleepLog | null>(null);
-  const [recent, setRecent] = useState<SleepLog[]>([]);
-  const [wakeMin, setWakeMin] = useState(410); // 6:50 AM default (clamped 180..720)
+  const { awake } = useLocalSearchParams<{ awake?: string }>();
 
-  // Morning editor state (populated when tapping "I'm awake")
+  const [active, setActive] = useState<SleepLog | null>(null);
+  const [logs, setLogs] = useState<SleepLog[]>([]);
+  const [wakeMin, setWakeMin] = useState(410); // clamped 180..720
+  const [bedMin, setBedMin] = useState(1365);
+  const [rings, setRings] = useState(true);
+  const [goalMin, setGoalMin] = useState(420);
+  const [ready, setReady] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Morning editor, in real clock times so a night can't end in the future
   const [morningDraft, setMorningDraft] = useState<{
     id: string;
-    bedMin: number; // minutes from midnight (can be >= 720 for previous night)
-    upMin: number;
-    feel: SleepFeel;
+    sleptMs: number;
+    wokeMs: number;
+    feel: SleepFeel | null;
+    stepMin: number;
   } | null>(null);
 
   const load = useCallback(async () => {
-    const [act, all, rem] = await Promise.all([
+    const [act, all, rem, goals] = await Promise.all([
       getActiveSleepLog(),
       getAllSleepLogs(),
       getHealthReminders(),
+      getGoalsOrDefaults(),
     ]);
     setActive(act);
-    setRecent(all.filter((s) => s.durationMin > 0).slice(0, 6).reverse());
-    if (act?.plannedWakeTime) {
-      setWakeMin(parseHHMMToMin(act.plannedWakeTime));
-    } else {
-      setWakeMin(rem.wakeHour * 60 + rem.wakeMinute);
-    }
+    setLogs(all.filter((s) => s.durationMin > 0));
+    setGoalMin(goals.sleepGoalMin);
+    setRings(rem.wakeEnabled);
+    setBedMin(rem.bedtimeHour * 60 + rem.bedtimeMinute);
+    setWakeMin(
+      act?.plannedWakeTime
+        ? parseHHMMToMin(act.plannedWakeTime)
+        : rem.wakeHour * 60 + rem.wakeMinute,
+    );
+    setReady(true);
   }, []);
 
   useFocusEffect(
     useCallback(() => {
       void load();
+      setNow(Date.now());
+      const timer = setInterval(() => setNow(Date.now()), 20_000);
+      return () => clearInterval(timer);
     }, [load]),
   );
 
-  // Compute expected sleep length from current clock time until `wakeMin`
-  const nowDate = new Date();
-  const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes();
-  const expectedMin = useMemo(() => {
-    let diff = wakeMin - nowMin;
-    if (diff <= 0) diff += 1440;
-    return diff;
-  }, [wakeMin, nowMin]);
+  const clock = new Date(now);
+  const nowMin = clock.getHours() * 60 + clock.getMinutes();
+  const expectedMin = (wakeMin - nowMin + 1440) % 1440 || 1440;
+  // Until 4 AM the day still belongs to the night before it
+  const lastWakeDate = toLocalISO(new Date(now - 4 * 3600_000));
+  const lastNight = logs.find((s) => s.wakeDate === lastWakeDate) ?? null;
 
   const adjustWake = (delta: number) => {
     Haptics.selectionAsync().catch(() => {});
     setWakeMin((v) => Math.max(180, Math.min(720, v + delta)));
+  };
+
+  const changeGoal = (direction: -1 | 1) => {
+    const next = Math.max(300, Math.min(600, goalMin + direction * 30));
+    setGoalMin(next);
+    void setSleepGoal(next).then(() => rebuildHealthNotifications());
   };
 
   const handleGoToSleep = async () => {
@@ -132,86 +160,125 @@ export default function FitSleepScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
   };
 
+  const handleNotYet = () => {
+    if (!active) return;
+    const id = active.id;
+    Alert.alert("Not sleeping yet?", "This night is taken back.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Take it back",
+        onPress: () =>
+          void deleteSleepLog(id).then(() => {
+            void rebuildHealthNotifications();
+            return load();
+          }),
+      },
+    ]);
+  };
+
   const handleWakeUp = () => {
     if (!active) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    const sleptD = new Date(active.sleptAt);
-    const wokeD = new Date();
-    const sleptM = sleptD.getHours() * 60 + sleptD.getMinutes();
-    const wokeM = wokeD.getHours() * 60 + wokeD.getMinutes();
+    const sleptMs = new Date(active.sleptAt).getTime();
+    const planned = wakeTimeOf(active);
+    // Pressed hours after waking up: the planned time is closer to the truth
+    const wokeMs = Date.now() - planned > 2 * 3600_000 ? planned : Date.now();
+    setMorningDraft({ id: active.id, sleptMs, wokeMs, feel: null, stepMin: 5 });
+  };
+
+  /** A night that was never started here, or one that is already saved. */
+  const handleLastNight = () => {
+    Haptics.selectionAsync().catch(() => {});
+    if (lastNight?.wokeAt) {
+      setMorningDraft({
+        id: lastNight.id,
+        sleptMs: new Date(lastNight.sleptAt).getTime(),
+        wokeMs: new Date(lastNight.wokeAt).getTime(),
+        feel: lastNight.feel ?? null,
+        stepMin: 15,
+      });
+      return;
+    }
+    const woke = new Date(`${lastWakeDate}T00:00:00`);
+    woke.setHours(0, wakeMin, 0, 0);
+    const wokeMs = Math.min(woke.getTime(), Date.now());
+    const slept = new Date(wokeMs);
+    slept.setHours(0, bedMin, 0, 0);
+    if (slept.getTime() >= wokeMs) slept.setDate(slept.getDate() - 1);
     setMorningDraft({
-      id: active.id,
-      bedMin: sleptM,
-      upMin: wokeM,
-      feel: "rested",
+      id: makeId("sleep"),
+      sleptMs: Math.max(slept.getTime(), wokeMs - MAX_VALID_SLEEP_MIN * 60_000),
+      wokeMs,
+      feel: null,
+      stepMin: 15,
     });
   };
 
-  const morningDurationMin = useMemo(() => {
-    if (!morningDraft) return 0;
-    let diff = morningDraft.upMin - morningDraft.bedMin;
-    if (diff <= 0) diff += 1440;
-    if (diff > 960) diff = 960;
-    return diff;
-  }, [morningDraft]);
+  // From the morning reminder
+  useEffect(() => {
+    if (!awake || !ready) return;
+    router.setParams({ awake: undefined });
+    if (active) handleWakeUp();
+    else if (!lastNight) handleLastNight();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [awake, ready]);
+
+  /** Moves one end of the night; it stays between 5 minutes and 16 hours and never in the future. */
+  const shift = (end: "sleptMs" | "wokeMs", direction: -1 | 1) => {
+    Haptics.selectionAsync().catch(() => {});
+    setMorningDraft((d) => {
+      if (!d) return d;
+      const next = { ...d, [end]: d[end] + direction * d.stepMin * 60_000 };
+      const min = (next.wokeMs - next.sleptMs) / 60_000;
+      if (min < 5 || min > MAX_VALID_SLEEP_MIN || next.wokeMs > Date.now()) return d;
+      return next;
+    });
+  };
+
+  const morningDurationMin = morningDraft
+    ? Math.max(
+        1,
+        Math.min(
+          MAX_VALID_SLEEP_MIN,
+          Math.round((morningDraft.wokeMs - morningDraft.sleptMs) / 60_000),
+        ),
+      )
+    : 0;
 
   const handleSaveMorning = async () => {
     if (!morningDraft) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    const now = new Date();
-    const wokeDate = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      Math.floor((((morningDraft.upMin % 1440) + 1440) % 1440) / 60),
-      (((morningDraft.upMin % 1440) + 1440) % 1440) % 60,
-    );
-    const sleptDate = new Date(wokeDate.getTime() - morningDurationMin * 60_000);
-    const wakeLocalIso = `${wokeDate.getFullYear()}-${String(wokeDate.getMonth() + 1).padStart(2, "0")}-${String(wokeDate.getDate()).padStart(2, "0")}`;
-    const entry: SleepLog = {
-      id: morningDraft.id || makeId("sleep"),
-      sleptAt: sleptDate.toISOString(),
-      wokeAt: wokeDate.toISOString(),
-      wakeDate: wakeLocalIso,
+    await saveSleepLog({
+      id: morningDraft.id,
+      sleptAt: new Date(morningDraft.wokeMs - morningDurationMin * 60_000).toISOString(),
+      wokeAt: new Date(morningDraft.wokeMs).toISOString(),
+      wakeDate: toLocalISO(new Date(morningDraft.wokeMs)),
       plannedWakeTime: formatClockHHMM(wakeMin),
       durationMin: morningDurationMin,
       feel: morningDraft.feel,
       source: "manual",
-    };
-    await saveSleepLog(entry);
+    });
     setActive(null);
     setMorningDraft(null);
     void rebuildHealthNotifications();
     router.back();
   };
 
+  const minutesOf = (ms: number) => new Date(ms).getHours() * 60 + new Date(ms).getMinutes();
+
   // ─── Screen 6: Waking up (`SleepMorning.dc.html`) ───────────
   if (morningDraft) {
-    const todayHours = morningDurationMin / 60;
-    const todayLetter = weekdayLetter(todayISO());
-    const bars = [
-      ...recent.map((s) => ({
-        key: s.id,
-        hours: s.durationMin / 60,
-        label: s.wakeDate ? weekdayLetter(s.wakeDate) : "·",
-        isToday: false,
-      })),
-      {
-        key: "today",
-        hours: todayHours,
-        label: todayLetter,
-        isToday: true,
-      },
-    ];
-    // Pad left if fewer than 7 nights exist
-    while (bars.length < 7) {
-      bars.unshift({
-        key: `empty_${bars.length}`,
-        hours: 0,
-        label: "·",
-        isToday: false,
-      });
-    }
+    const wakeDate = toLocalISO(new Date(morningDraft.wokeMs));
+    const bars = sleepByNight([
+      ...logs.filter((s) => s.id !== morningDraft.id),
+      { id: "draft", wakeDate, durationMin: morningDurationMin } as SleepLog,
+    ]).map((n) => ({
+      key: n.date,
+      hours: n.min / 60,
+      label: weekdayLetter(n.date),
+      isToday: n.date === wakeDate,
+    }));
+    const barScale = 84 / Math.max(8.4, (goalMin / 60) * 1.1);
 
     return (
       <View style={styles.lightRoot}>
@@ -232,7 +299,9 @@ export default function FitSleepScreen() {
 
           <View style={styles.morningBody}>
             <View style={{ alignItems: "center", gap: 2 }}>
-              <Text style={styles.morningEyebrow}>Good morning. You slept</Text>
+              <Text style={styles.morningEyebrow}>
+                {morningDraft.stepMin === 5 ? "Good morning. You slept" : "Last night you slept"}
+              </Text>
               <Text style={styles.morningBig}>
                 {formatSpacedSleep(morningDurationMin)}
               </Text>
@@ -244,24 +313,16 @@ export default function FitSleepScreen() {
                 <Text style={styles.timeRowLbl}>Slept at</Text>
                 <View style={styles.stepperGroup}>
                   <Pressable
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      setMorningDraft((d) =>
-                        d ? { ...d, bedMin: (d.bedMin - 5 + 1440) % 1440 } : d,
-                      );
-                    }}
+                    onPress={() => shift("sleptMs", -1)}
+                    accessibilityLabel="Slept at, earlier"
                     style={styles.lavStepBtn}
                   >
                     <Ionicons name="remove" size={19} color="#3a2fd0" />
                   </Pressable>
-                  <Text style={styles.timeVal}>{formatClock12(morningDraft.bedMin)}</Text>
+                  <Text style={styles.timeVal}>{formatClock12(minutesOf(morningDraft.sleptMs))}</Text>
                   <Pressable
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      setMorningDraft((d) =>
-                        d ? { ...d, bedMin: (d.bedMin + 5) % 1440 } : d,
-                      );
-                    }}
+                    onPress={() => shift("sleptMs", 1)}
+                    accessibilityLabel="Slept at, later"
                     style={styles.lavStepBtn}
                   >
                     <Ionicons name="add" size={19} color="#3a2fd0" />
@@ -273,24 +334,16 @@ export default function FitSleepScreen() {
                 <Text style={styles.timeRowLbl}>Woke at</Text>
                 <View style={styles.stepperGroup}>
                   <Pressable
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      setMorningDraft((d) =>
-                        d ? { ...d, upMin: (d.upMin - 5 + 1440) % 1440 } : d,
-                      );
-                    }}
+                    onPress={() => shift("wokeMs", -1)}
+                    accessibilityLabel="Woke at, earlier"
                     style={styles.lavStepBtn}
                   >
                     <Ionicons name="remove" size={19} color="#3a2fd0" />
                   </Pressable>
-                  <Text style={styles.timeVal}>{formatClock12(morningDraft.upMin)}</Text>
+                  <Text style={styles.timeVal}>{formatClock12(minutesOf(morningDraft.wokeMs))}</Text>
                   <Pressable
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      setMorningDraft((d) =>
-                        d ? { ...d, upMin: (d.upMin + 5) % 1440 } : d,
-                      );
-                    }}
+                    onPress={() => shift("wokeMs", 1)}
+                    accessibilityLabel="Woke at, later"
                     style={styles.lavStepBtn}
                   >
                     <Ionicons name="add" size={19} color="#3a2fd0" />
@@ -299,20 +352,22 @@ export default function FitSleepScreen() {
               </View>
             </View>
 
-            {/* Last 7 nights 3-color chart w/ dashed 7h goal line */}
+            {/* Last 7 nights 3-color chart w/ dashed goal line */}
             <View style={[styles.whiteCard, { paddingVertical: 15, gap: 12 }]}>
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
                 <Text style={styles.cardHeading}>Last 7 nights</Text>
-                <Text style={styles.goalLbl}>Goal 7 h</Text>
+                <Text style={styles.goalLbl}>Goal {formatSpacedSleep(goalMin)}</Text>
               </View>
 
               <View style={styles.chartStage}>
-                {/* Dashed 7h goal line at bottom: 70px */}
-                <View pointerEvents="none" style={styles.goalDashedLine} />
+                <View
+                  pointerEvents="none"
+                  style={[styles.goalDashedLine, { top: 92 - (goalMin / 60) * barScale }]}
+                />
 
                 <View style={styles.nightsBarRow}>
                   {bars.map((b) => {
-                    const barH = b.hours > 0 ? Math.max(8, Math.min(84, b.hours * 10)) : 4;
+                    const barH = b.hours > 0 ? Math.max(8, Math.min(84, b.hours * barScale)) : 4;
                     const bg =
                       b.hours === 0
                         ? "#e3e7f0"
@@ -339,6 +394,14 @@ export default function FitSleepScreen() {
                   })}
                 </View>
               </View>
+            </View>
+
+            <View style={styles.whiteCard}>
+              <GoalStepper
+                label="Sleep goal"
+                value={formatSpacedSleep(goalMin)}
+                onStep={changeGoal}
+              />
             </View>
 
             {/* How do you feel? (#4f3eef active) */}
@@ -444,6 +507,9 @@ export default function FitSleepScreen() {
             >
               <Text style={styles.mintCtaText}>I&apos;m awake</Text>
             </Pressable>
+            <Pressable onPress={handleNotYet} accessibilityRole="button" style={styles.nightLink}>
+              <Text style={styles.nightLinkText}>I&apos;m not sleeping yet</Text>
+            </Pressable>
           </>
         ) : (
           /* Awake State ("Ready to sleep?" + glass card w/ ±10m wake stepper) */
@@ -451,9 +517,11 @@ export default function FitSleepScreen() {
             <View style={{ alignItems: "center", gap: 6 }}>
               <Text style={styles.nightH1}>Ready to sleep?</Text>
               <Text style={styles.nightSub}>
-                {expectedMin >= 420
-                  ? `Sleep now and you get ${formatSpacedSleep(expectedMin)}.`
-                  : `That's only ${formatSpacedSleep(expectedMin)}. Aim for at least 7 hours.`}
+                {expectedMin >= 960
+                  ? `Your goal is ${formatSpacedSleep(goalMin)}.`
+                  : expectedMin >= goalMin
+                    ? `Sleep now and you get ${formatSpacedSleep(expectedMin)}.`
+                    : `That's only ${formatSpacedSleep(expectedMin)}. Your goal is ${formatSpacedSleep(goalMin)}.`}
               </Text>
             </View>
 
@@ -464,10 +532,11 @@ export default function FitSleepScreen() {
               </View>
 
               <View style={styles.glassRow}>
-                <Text style={styles.glassLbl}>Wake me at</Text>
+                <Text style={styles.glassLbl}>{rings ? "Wake me at" : "Waking up at"}</Text>
                 <View style={styles.stepperGroup}>
                   <Pressable
                     onPress={() => adjustWake(-10)}
+                    accessibilityLabel="Wake up earlier"
                     style={styles.darkStepBtn}
                   >
                     <Ionicons name="remove" size={20} color="#ffffff" />
@@ -477,6 +546,7 @@ export default function FitSleepScreen() {
                   </Text>
                   <Pressable
                     onPress={() => adjustWake(10)}
+                    accessibilityLabel="Wake up later"
                     style={styles.darkStepBtn}
                   >
                     <Ionicons name="add" size={20} color="#ffffff" />
@@ -485,9 +555,17 @@ export default function FitSleepScreen() {
               </View>
             </View>
 
-            <Text style={styles.quietNote}>
-              Meal and water alerts stay quiet until you wake up.
-            </Text>
+            <Pressable
+              onPress={handleLastNight}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.nightLink, pressed && { opacity: 0.8 }]}
+            >
+              <Text style={styles.nightLinkText}>
+                {lastNight
+                  ? `Last night: ${formatSpacedSleep(lastNight.durationMin)}. Change it`
+                  : "Log last night"}
+              </Text>
+            </Pressable>
 
             <Pressable
               onPress={handleGoToSleep}
@@ -575,6 +653,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  nightLink: { minHeight: 44, alignItems: "center", justifyContent: "center" },
+  nightLinkText: { fontSize: 15, fontWeight: "700", color: "#d9d9ee" },
   quietNote: {
     fontSize: 14,
     lineHeight: 21,

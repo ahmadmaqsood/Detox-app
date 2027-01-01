@@ -64,7 +64,7 @@ export async function computeLifeScores(): Promise<LifeScores> {
   const m = metrics;
   const energy = computeEnergyScore({
     steps: m?.steps ?? 0,
-    exerciseMinutes: exerciseMin,
+    exerciseMinutes: Math.max(exerciseMin, m?.workoutMinutes ?? 0),
     sleepMinutes: m?.sleepMinutes ?? 0,
     screenTimeMinutes: m?.screenTime ?? 0,
   });

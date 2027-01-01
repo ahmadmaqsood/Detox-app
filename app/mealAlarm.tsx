@@ -6,14 +6,15 @@ import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 
+import { LightStatusBar } from "@/components/spiritual/LightStatusBar";
 import { DishFigure } from "@/components/health/figures/DishFigure";
 import { useLoopPhase } from "@/components/urge/figures/useLoopPhase";
-import { todayISO } from "@/lib/dateUtils";
-import { computeItemMacros, sumMealTotals, sumSlotItems } from "@/lib/health/calculations";
+import { sumSlotItems } from "@/lib/health/calculations";
 import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { HEALTH_CHANNELS, rebuildHealthNotifications } from "@/lib/health/healthNotifications";
-import { getMealSlots, makeId, saveMealRecord } from "@/lib/health/healthStorage";
+import { getMealSlots } from "@/lib/health/healthStorage";
 import { HEALTH_COLORS } from "@/lib/health/healthTheme";
+import { logPlannedMeal } from "@/lib/health/plannedMeal";
 import type { MealSlot } from "@/lib/health/types";
 
 /**
@@ -25,7 +26,9 @@ import type { MealSlot } from "@/lib/health/types";
 export default function MealAlarmScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ slotId?: string }>();
+  const params = useLocalSearchParams<{ slotId?: string; preview?: string }>();
+  // Opened from Reminders to have a look: nothing is logged
+  const preview = params.preview === "1";
   const [slot, setSlot] = useState<MealSlot | null>(null);
   const [snoozeText, setSnoozeText] = useState<string | null>(null);
 
@@ -53,49 +56,10 @@ export default function MealAlarmScreen() {
     new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
   const handleAteThis = async () => {
-    if (!slot) return;
-    const nowIso = new Date().toISOString();
-    const items = slot.items.map((it) => {
-      const m = computeItemMacros(
-        {
-          kcal: it.kcalPer100g,
-          protein: it.proteinPer100g,
-          carbs: it.carbsPer100g,
-          fat: it.fatPer100g,
-        },
-        it.grams,
-      );
-      return {
-        id: makeId("mi"),
-        foodId: it.foodId,
-        name: it.name,
-        grams: it.grams,
-        ...m,
-        kcalPer100g: it.kcalPer100g,
-        proteinPer100g: it.proteinPer100g,
-        carbsPer100g: it.carbsPer100g,
-        fatPer100g: it.fatPer100g,
-        isEstimate: false,
-      };
-    });
-    const tot = sumMealTotals(items);
-    await saveMealRecord({
-      id: makeId("meal"),
-      slotId: slot.id,
-      slotName: slot.name,
-      title: slot.items.map((i) => i.name).slice(0, 2).join(" & ") || slot.name,
-      eatenAt: nowIso,
-      localDate: todayISO(),
-      source: "plan",
-      status: "eaten",
-      kcal: tot.kcal,
-      proteinG: tot.proteinG,
-      carbsG: tot.carbsG,
-      fatG: tot.fatG,
-      items,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
+    if (preview) return router.back();
+    // Nothing planned to log: choose the food in Diet
+    if (!slot?.items.length) return router.replace("/(drawer)/diet" as any);
+    await logPlannedMeal(slot);
     void rebuildHealthNotifications();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
     router.replace("/(drawer)/diet" as any);
@@ -105,14 +69,14 @@ export default function MealAlarmScreen() {
     const snoozeAt = new Date(Date.now() + 15 * 60_000);
     const label = snoozeAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     setSnoozeText(`See you at ${label}`);
-    if (Platform.OS !== "web" && slot) {
+    if (Platform.OS !== "web" && slot && !preview) {
       await Notifications.scheduleNotificationAsync({
         content: {
           title: `Reminder: ${slot.name}`,
           body: "Snoozed for 15 minutes. Tap to log or skip.",
           sound: true,
           categoryIdentifier: "meal_alarm",
-          data: { screen: "mealAlarm", slotId: slot.id },
+          data: { screen: "mealAlarm", slotId: slot.id, keep: true },
         },
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
@@ -125,28 +89,8 @@ export default function MealAlarmScreen() {
   };
 
   const handleSkip = async () => {
-    if (!slot) {
-      router.back();
-      return;
-    }
-    const nowIso = new Date().toISOString();
-    await saveMealRecord({
-      id: makeId("meal"),
-      slotId: slot.id,
-      slotName: slot.name,
-      title: slot.name,
-      eatenAt: nowIso,
-      localDate: todayISO(),
-      source: "plan",
-      status: "skipped",
-      kcal: 0,
-      proteinG: 0,
-      carbsG: 0,
-      fatG: 0,
-      items: [],
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
+    if (preview || !slot) return router.back();
+    await logPlannedMeal(slot, "skipped");
     void rebuildHealthNotifications();
     router.back();
   };
@@ -161,23 +105,26 @@ export default function MealAlarmScreen() {
         },
       ]}
     >
-      <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} preserveAspectRatio="none">
-        <Defs>
-          <LinearGradient id="alarmGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <Stop offset="0%" stopColor="#26255a" stopOpacity="1" />
-            <Stop offset="32%" stopColor="#1f1f45" stopOpacity="1" />
-            <Stop offset="52%" stopColor="#181937" stopOpacity="1" />
-            <Stop offset="76%" stopColor="#0e1021" stopOpacity="1" />
-            <Stop offset="100%" stopColor="#0b0e1d" stopOpacity="1" />
-          </LinearGradient>
-          <RadialGradient id="alarmGlow" cx="50%" cy="0%" r="55%">
-            <Stop offset="0%" stopColor="#4a42a0" stopOpacity="0.45" />
-            <Stop offset="100%" stopColor="#4a42a0" stopOpacity="0" />
-          </RadialGradient>
-        </Defs>
-        <Rect width="100%" height="100%" fill="url(#alarmGrad)" />
-        <Rect width="100%" height="100%" fill="url(#alarmGlow)" />
-      </Svg>
+      <LightStatusBar />
+      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+        <Svg width="100%" height="100%" preserveAspectRatio="none">
+          <Defs>
+            <LinearGradient id="alarmGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+              <Stop offset="0%" stopColor="#26255a" stopOpacity="1" />
+              <Stop offset="32%" stopColor="#1f1f45" stopOpacity="1" />
+              <Stop offset="52%" stopColor="#181937" stopOpacity="1" />
+              <Stop offset="76%" stopColor="#0e1021" stopOpacity="1" />
+              <Stop offset="100%" stopColor="#0b0e1d" stopOpacity="1" />
+            </LinearGradient>
+            <RadialGradient id="alarmGlow" cx="50%" cy="0%" r="55%">
+              <Stop offset="0%" stopColor="#4a42a0" stopOpacity="0.45" />
+              <Stop offset="100%" stopColor="#4a42a0" stopOpacity="0" />
+            </RadialGradient>
+          </Defs>
+          <Rect width="100%" height="100%" fill="url(#alarmGrad)" />
+          <Rect width="100%" height="100%" fill="url(#alarmGlow)" />
+        </Svg>
+      </View>
 
       {/* Clock */}
       <View style={{ alignItems: "center", gap: 4 }}>
@@ -246,7 +193,7 @@ export default function MealAlarmScreen() {
 
         <View style={styles.dualRow}>
           <Pressable
-            onPress={() => router.replace("/(drawer)/diet" as any)}
+            onPress={() => router.replace(`/(drawer)/diet?add=${slot?.id ?? 1}` as any)}
             style={styles.darkPill}
           >
             <Text style={styles.darkPillText}>Something else</Text>

@@ -28,6 +28,7 @@ import {
 } from "@/components/spiritual/modals/QuranLogModal";
 import { todayISO } from "@/lib/dateUtils";
 import {
+  computeRamadanTiming,
   formatDayMonth,
   getNextWeekdayIso,
 } from "@/lib/spiritual/prayerMath";
@@ -39,6 +40,7 @@ import { surahForPage } from "@/lib/spiritual/spiritualCatalog";
 import { rebuildSpiritualNotifications } from "@/lib/spiritual/spiritualNotifications";
 import {
   addQuranBookmark,
+  getDeenSettings,
   getQuranState,
   logQuranPages,
   removeQuranBookmark,
@@ -55,14 +57,17 @@ export default function DeenQuranScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [quran, setQuran] = useState<QuranState | null>(null);
+  const [ramadanIso, setRamadanIso] = useState<string | null>(null);
   const [modalMode, setModalMode] = useState<QuranModalMode>(null);
 
   const today = todayISO();
 
   const load = useCallback(async () => {
-    const data = await getQuranState();
+    const [data, settings] = await Promise.all([getQuranState(), getDeenSettings()]);
+    const timing = computeRamadanTiming(today, settings.hijriOffsetDays, settings.ramadanStartIso);
+    setRamadanIso(timing.isCurrentlyRamadan ? null : timing.expectedStartIso);
     setQuran(data);
-  }, []);
+  }, [today]);
 
   useFocusEffect(
     useCallback(() => {
@@ -97,6 +102,25 @@ export default function DeenQuranScreen() {
   const nextFridayIso = getNextWeekdayIso(today, 5);
   const isTodayFriday = new Date().getDay() === 5;
   const alKahfDoneToday = quran.alKahfDoneDates.includes(today);
+
+  const finished = quran.currentPage >= 604;
+  const startAgain = () => {
+    Alert.alert("Start again from page 1?", "The pages you have read stay in your record.", [
+      { text: "Not yet", style: "cancel" },
+      {
+        text: "Start again",
+        onPress: () => {
+          const first = surahForPage(1);
+          void updateQuranState({
+            currentPage: 0,
+            currentSurahNumber: first.number,
+            currentSurahName: first.name,
+            currentSurahArabic: first.arabic,
+          }).then(setQuran);
+        },
+      },
+    ]);
+  };
 
   const handleListen = async () => {
     Haptics.selectionAsync().catch(() => {});
@@ -158,7 +182,7 @@ export default function DeenQuranScreen() {
               </Text>
               <Text style={styles.heroSurah}>{quran.currentSurahName}</Text>
               <Text style={styles.heroAyah}>
-                Surah {quran.currentSurahNumber}, ayah {quran.currentAyah}
+                Surah {quran.currentSurahNumber} of 114
               </Text>
             </View>
             <Text style={styles.heroArabic}>{quran.currentSurahArabic}</Text>
@@ -196,12 +220,13 @@ export default function DeenQuranScreen() {
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                setModalMode("log");
+                if (finished) startAgain();
+                else setModalMode("log");
               }}
               style={({ pressed }) => [styles.keepBtn, pressed && { opacity: 0.88 }]}
             >
               <Text style={styles.keepBtnText}>
-                {quran.currentPage === 0 ? "Start reading" : "Keep reading"}
+                {finished ? "Start again" : quran.currentPage === 0 ? "Start reading" : "Keep reading"}
               </Text>
             </Pressable>
 
@@ -274,7 +299,8 @@ export default function DeenQuranScreen() {
         <Pressable
           onPress={() => {
             Haptics.selectionAsync().catch(() => {});
-            setModalMode("log");
+            if (finished) startAgain();
+            else setModalMode("log");
           }}
         >
           <SpiritualCard style={styles.khatamCard}>
@@ -285,9 +311,17 @@ export default function DeenQuranScreen() {
                 color={SPIRITUAL_COLORS.goldIcon}
               />
               <View style={{ flex: 1 }}>
-                <Text style={styles.rowTitle}>Finish before Ramadan</Text>
+                <Text style={styles.rowTitle}>
+                  {finished
+                    ? "You finished the Quran"
+                    : ramadanIso && khatam.finishIso < ramadanIso
+                      ? "You finish before Ramadan"
+                      : "Finish the whole Quran"}
+                </Text>
                 <Text style={styles.rowSub}>
-                  {khatam.dailyGoal} pages a day gets you there by {khatam.estimatedFinishLabel}
+                  {finished
+                    ? "Tap to start again from page 1"
+                    : `${khatam.dailyGoal} pages a day gets you there by ${khatam.estimatedFinishLabel}`}
                 </Text>
               </View>
             </View>

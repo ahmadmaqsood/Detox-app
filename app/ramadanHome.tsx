@@ -15,35 +15,42 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { LightStatusBar } from "@/components/spiritual/LightStatusBar";
 import {
   IconTile,
   RoundIconBtn,
   SpiritualLoadingView,
 } from "@/components/spiritual/SpiritualPrimitives";
+import { FastingDuaCard } from "@/components/spiritual/FastingDuaCard";
 import { RamadanSkyHeroBg } from "@/components/spiritual/figures/RamadanSkyHero";
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { scheduleFor } from "@/lib/spiritual/deenDayRules";
 import {
-  computePrayerSchedule,
   computeRamadanTiming,
   formatReadableDate,
 } from "@/lib/spiritual/prayerMath";
-import { formatMinutesDuration } from "@/lib/spiritual/spiritualCalculations";
+import { formatMinutesDuration, isPrayerDone } from "@/lib/spiritual/spiritualCalculations";
 import {
   IFTAR_DUA,
+  IFTAR_DUA_BEFORE,
+  PRAYERS_META,
   RAMADAN_DAILY_CHECKLIST,
+  SEHRI_DUA,
 } from "@/lib/spiritual/spiritualCatalog";
 import {
+  getDailyPrayerRecord,
   getDeenSettings,
   getQuranState,
   getRamadanState,
+  setRamadanFastDay,
   toggleRamadanChecklistItem,
 } from "@/lib/spiritual/spiritualStorage";
 import {
-  ARABIC_FONT_FAMILY,
   SPIRITUAL_COLORS,
   SPIRITUAL_RADII,
 } from "@/lib/spiritual/spiritualTheme";
 import type {
+  DailyPrayerRecord,
   DeenSettings,
   QuranState,
   RamadanState,
@@ -55,16 +62,19 @@ export default function RamadanHomeScreen() {
   const [settings, setSettings] = useState<DeenSettings | null>(null);
   const [ramadan, setRamadan] = useState<RamadanState | null>(null);
   const [quran, setQuran] = useState<QuranState | null>(null);
+  const [prayers, setPrayers] = useState<DailyPrayerRecord | null>(null);
   const [now, setNow] = useState<Date>(() => new Date());
 
   const today = todayISO();
 
   const load = useCallback(async () => {
-    const [s, r, q] = await Promise.all([
+    const [s, r, q, p] = await Promise.all([
       getDeenSettings(),
       getRamadanState(today),
       getQuranState(),
+      getDailyPrayerRecord(today),
     ]);
+    setPrayers(p);
     setSettings(s);
     setRamadan(r);
     setQuran(q);
@@ -84,26 +94,12 @@ export default function RamadanHomeScreen() {
 
   const schedule = useMemo(() => {
     if (!settings) return null;
-    return computePrayerSchedule({
-      isoDate: today,
-      lat: settings.lat,
-      lng: settings.lng,
-      timezoneOffsetHours: settings.timezoneOffsetHours,
-      methodId: settings.calculationMethod,
-      asrJuristic: settings.asrJuristic,
-    });
+    return scheduleFor(settings, today);
   }, [settings, today]);
 
   const tomorrowSchedule = useMemo(() => {
     if (!settings) return null;
-    return computePrayerSchedule({
-      isoDate: addCalendarDays(today, 1),
-      lat: settings.lat,
-      lng: settings.lng,
-      timezoneOffsetHours: settings.timezoneOffsetHours,
-      methodId: settings.calculationMethod,
-      asrJuristic: settings.asrJuristic,
-    });
+    return scheduleFor(settings, addCalendarDays(today, 1));
   }, [settings, today]);
 
   const timing = useMemo(() => {
@@ -115,7 +111,7 @@ export default function RamadanHomeScreen() {
     );
   }, [today, settings, ramadan]);
 
-  if (!settings || !ramadan || !quran || !schedule || !tomorrowSchedule || !timing) {
+  if (!settings || !ramadan || !quran || !prayers || !schedule || !tomorrowSchedule || !timing) {
     return <SpiritualLoadingView dark label="Loading Today in Ramadan..." />;
   }
 
@@ -161,11 +157,32 @@ export default function RamadanHomeScreen() {
     rightFootLabel = "Fast complete";
   }
 
+  const sirenText =
+    settings.sehriSirenEnabled && settings.iftarSirenEnabled
+      ? `Rings at ${schedule.formatted.fajr} and ${schedule.formatted.maghrib}`
+      : settings.sehriSirenEnabled
+        ? `Rings when sehri ends, ${schedule.formatted.fajr}`
+        : settings.iftarSirenEnabled
+          ? `Rings at iftar, ${schedule.formatted.maghrib}`
+          : "Off. Tap to turn it on";
+
+  // The list shows what is really logged; only giving and lights-out are ticked by hand
   const todayChecklist = ramadan.dailyChecklists[today] ?? {};
-  const checkedCount = RAMADAN_DAILY_CHECKLIST.filter(
-    (_, idx) => todayChecklist[idx],
-  ).length;
   const quranTodayPages = quran.pagesByDate[today] ?? 0;
+  const begun = PRAYERS_META.filter((p) => schedule.times[p.key].getTime() <= nowMs);
+  const prayed = begun.filter((p) => isPrayerDone(prayers, p.key)).length;
+  const taraweehRakat = ramadan.taraweehByDate[today] ?? 0;
+  const isItemDone = (idx: number) =>
+    idx === 0
+      ? ramadan.fastDays[dayNum] === 1
+      : idx === 1
+        ? begun.length > 0 && prayed === begun.length
+        : idx === 2
+          ? quranTodayPages >= 20
+          : idx === 4
+            ? taraweehRakat >= ramadan.taraweehTarget
+            : Boolean(todayChecklist[idx]);
+  const checkedCount = RAMADAN_DAILY_CHECKLIST.filter((_, idx) => isItemDone(idx)).length;
 
   const quickActions: Array<{
     label: string;
@@ -181,12 +198,21 @@ export default function RamadanHomeScreen() {
 
   const handleToggleItem = async (idx: number) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    const updated = await toggleRamadanChecklistItem(idx, today);
-    setRamadan(updated);
+    const screen = { 1: "/deenToday", 2: "/deenQuran", 4: "/ramadanTaraweeh" }[idx];
+    if (screen) {
+      router.push(screen as any);
+      return;
+    }
+    setRamadan(
+      idx === 0
+        ? await setRamadanFastDay(dayNum, (prev) => (prev === 1 ? 0 : 1))
+        : await toggleRamadanChecklistItem(idx, today),
+    );
   };
 
   return (
     <View style={styles.root}>
+      <LightStatusBar />
       <ScrollView
         contentContainerStyle={[
           styles.content,
@@ -225,7 +251,9 @@ export default function RamadanHomeScreen() {
 
           <View style={styles.skyCenter}>
             <Text style={styles.skyLabel}>{heroLabel}</Text>
-            <Text style={styles.skyBig}>{heroCountdown}</Text>
+            <Text style={styles.skyBig} numberOfLines={1} adjustsFontSizeToFit>
+              {heroCountdown}
+            </Text>
             <Text style={styles.skySub}>{heroSub}</Text>
           </View>
 
@@ -274,9 +302,15 @@ export default function RamadanHomeScreen() {
           </View>
 
           {RAMADAN_DAILY_CHECKLIST.map((item, idx) => {
-            const done = Boolean(todayChecklist[idx]);
+            const done = isItemDone(idx);
             let subtitle = item.subtitle;
-            if (idx === 2) {
+            if (idx === 0) {
+              subtitle = done ? "Saved in your 30 fasts" : "Tap when you are fasting today";
+            } else if (idx === 1) {
+              subtitle = begun.length
+                ? `${prayed} of ${begun.length} logged`
+                : `Fajr is at ${schedule.formatted.fajr}`;
+            } else if (idx === 2) {
               const left = Math.max(0, 20 - quranTodayPages);
               subtitle =
                 quranTodayPages === 0
@@ -285,7 +319,9 @@ export default function RamadanHomeScreen() {
                     ? `${quranTodayPages} read — daily juz complete`
                     : `${quranTodayPages} read, ${left} to go`;
             } else if (idx === 4) {
-              subtitle = `After Isha, ${schedule.formatted.isha}`;
+              subtitle = taraweehRakat
+                ? `${taraweehRakat} of ${ramadan.taraweehTarget} rakat`
+                : `After Isha, ${schedule.formatted.isha}`;
             }
 
             return (
@@ -309,19 +345,36 @@ export default function RamadanHomeScreen() {
                     <Text style={styles.checkTitle}>{item.title}</Text>
                     <Text style={styles.checkSub}>{subtitle}</Text>
                   </View>
+                  {idx === 1 || idx === 2 || idx === 4 ? (
+                    <Ionicons name="chevron-forward" size={18} color={SPIRITUAL_COLORS.darkMuted} />
+                  ) : null}
                 </Pressable>
               </View>
             );
           })}
         </View>
 
-        {/* Iftar Dua Card (#FFF1D6) */}
-        <View style={styles.duaCard}>
-          <Text style={styles.duaEyebrow}>{IFTAR_DUA.label}</Text>
-          <Text style={styles.duaArabic}>{IFTAR_DUA.arabic}</Text>
-          <Text style={styles.duaEnglish}>{IFTAR_DUA.english}</Text>
-          <Text style={styles.duaRef}>{IFTAR_DUA.ref}</Text>
-        </View>
+        {/* Duas: the one for the next moment comes first */}
+        {(nowMs < fajrMs || nowMs >= maghribMs + 60 * 60_000
+          ? [SEHRI_DUA, IFTAR_DUA_BEFORE, IFTAR_DUA]
+          : [IFTAR_DUA_BEFORE, IFTAR_DUA, SEHRI_DUA]
+        ).map((dua) => (
+          <FastingDuaCard key={dua.label} dua={dua} />
+        ))}
+
+        {/* Sehri and iftar siren */}
+        <Pressable
+          onPress={() => router.push("/ramadanMeals" as any)}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.sirenCard, pressed && { opacity: 0.9 }]}
+        >
+          <IconTile icon="volume-high-outline" bg={SPIRITUAL_COLORS.gold} color={SPIRITUAL_COLORS.goldDeepText} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.checkTitle}>Sehri and iftar siren</Text>
+            <Text style={styles.checkSub}>{sirenText}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={SPIRITUAL_COLORS.darkMuted} />
+        </Pressable>
 
         {/* Fasting Urge Rescue Banner (#4A1F2C -> /urgeMode) */}
         <Pressable
@@ -401,6 +454,8 @@ const styles = StyleSheet.create({
     color: SPIRITUAL_COLORS.darkHeroSub,
   },
   skyBig: {
+    alignSelf: "stretch",
+    textAlign: "center",
     fontSize: 50,
     fontWeight: "800",
     color: SPIRITUAL_COLORS.white,
@@ -516,38 +571,13 @@ const styles = StyleSheet.create({
     color: SPIRITUAL_COLORS.darkMuted,
     marginTop: 2,
   },
-  duaCard: {
-    backgroundColor: SPIRITUAL_COLORS.goldTint,
-    borderRadius: SPIRITUAL_RADII.cardLg,
-    paddingVertical: 20,
-    paddingHorizontal: 20,
+  sirenCard: {
+    flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-  },
-  duaEyebrow: {
-    fontSize: 13.5,
-    fontWeight: "700",
-    color: SPIRITUAL_COLORS.goldTintRef,
-  },
-  duaArabic: {
-    fontSize: 25,
-    lineHeight: 44,
-    fontFamily: ARABIC_FONT_FAMILY,
-    color: SPIRITUAL_COLORS.goldText,
-    textAlign: "center",
-    writingDirection: "rtl",
-  },
-  duaEnglish: {
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: "700",
-    color: SPIRITUAL_COLORS.goldText,
-    textAlign: "center",
-  },
-  duaRef: {
-    fontSize: 12.5,
-    fontWeight: "700",
-    color: SPIRITUAL_COLORS.goldTintRef,
+    gap: 14,
+    padding: 16,
+    borderRadius: SPIRITUAL_RADII.card,
+    backgroundColor: SPIRITUAL_COLORS.darkGlass,
   },
   urgeCard: {
     flexDirection: "row",

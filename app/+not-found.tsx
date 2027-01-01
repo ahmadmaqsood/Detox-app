@@ -11,7 +11,7 @@ export default function NotFoundScreen() {
     <>
       <Stack.Screen options={{ title: 'Oops!' }} />
       <View style={[styles.container, { backgroundColor: t.background }]}>
-        <Heading variant="title2">This is the screen doesn't exist.</Heading>
+        <Heading variant="title2">This screen doesn't exist.</Heading>
         <Link href="/" style={styles.link}>
           <Body color={t.accent}>Go to home screen</Body>
         </Link>

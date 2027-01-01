@@ -12,10 +12,12 @@ import { CoachFigure } from "@/components/health/figures/CoachFigure";
 import { FitAthleteFigure } from "@/components/health/figures/FitAthleteFigure";
 import { WalkSceneFigure } from "@/components/health/figures/WalkSceneFigure";
 import { HealthBottomNav } from "@/components/health/HealthBottomNav";
+import { useLiveSync } from "@/lib/liveSync";
 import { todayISO } from "@/lib/dateUtils";
 import {
   calculateWalkMinutesLeft,
   SHORT_SLEEP_THRESHOLD_MIN,
+  sleepByNight,
 } from "@/lib/health/calculations";
 import {
   getActiveSleepLog,
@@ -28,6 +30,8 @@ import {
   getTodayEnergyCheck,
   saveEnergyCheck,
 } from "@/lib/health/healthStorage";
+import { getActiveWorkout, workoutMs, type ActiveWorkout } from "@/lib/health/activeWorkout";
+import { syncPedometerSensorSteps } from "@/lib/pedometerService";
 import { HEALTH_COLORS } from "@/lib/health/healthTheme";
 import type {
   EnergyCheckLevel,
@@ -107,6 +111,7 @@ export default function FitnessHomeScreen() {
     goalKg: 70,
   });
   const [workouts, setWorkouts] = useState<WorkoutRecord[]>([]);
+  const [running, setRunning] = useState<ActiveWorkout | null>(null);
   const [activeSleep, setActiveSleep] = useState<SleepLog | null>(null);
   const [sleepLogs, setSleepLogs] = useState<SleepLog[]>([]);
   const [weights, setWeights] = useState<WeightLog[]>([]);
@@ -116,7 +121,7 @@ export default function FitnessHomeScreen() {
 
   const load = useCallback(async () => {
     try {
-      const [sd, g, prof, wo, actS, allS, wl, en] = await Promise.all([
+      const [sd, g, prof, wo, actS, allS, wl, en, run] = await Promise.all([
         getStepDay(day),
         getGoalsOrDefaults(),
         getHealthProfile(),
@@ -125,7 +130,9 @@ export default function FitnessHomeScreen() {
         getAllSleepLogs(),
         getAllWeightLogs(),
         getTodayEnergyCheck(day),
+        getActiveWorkout(),
       ]);
+      setRunning(run);
       setStepDay(sd);
       setGoals(g);
       setHasProfileSetup(Boolean(prof?.setupCompleted));
@@ -139,9 +146,12 @@ export default function FitnessHomeScreen() {
     }
   }, [day]);
 
+  useLiveSync("health", load);
+
   useFocusEffect(
     useCallback(() => {
       void load();
+      void syncPedometerSensorSteps().then(load).catch(() => {});
       let raf = 0;
       let cancelled = false;
       void AccessibilityInfo.isReduceMotionEnabled()
@@ -174,15 +184,11 @@ export default function FitnessHomeScreen() {
     await saveEnergyCheck(level, day);
   };
 
-  const dateTitle = useMemo(
-    () =>
-      new Date().toLocaleDateString("en-GB", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-      }),
-    [],
-  );
+  const dateTitle = new Date().toLocaleDateString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  });
 
   const minLeft = calculateWalkMinutesLeft(stepDay.steps, goals.stepsGoal);
   const stepsLeft = Math.max(0, goals.stepsGoal - stepDay.steps);
@@ -193,11 +199,10 @@ export default function FitnessHomeScreen() {
   const todayWorkoutMin = workouts.reduce((s, w) => s + w.minutes, 0);
   const todayWorkoutKcal = workouts.reduce((s, w) => s + w.kcal, 0);
 
-  const lastSleep = sleepLogs[0] ?? null;
-  const recent7Sleep = useMemo(() => sleepLogs.slice(0, 7).reverse(), [sleepLogs]);
-  const shortNightCount = recent7Sleep.filter(
-    (s) => s.durationMin < SHORT_SLEEP_THRESHOLD_MIN,
-  ).length;
+  const nights = sleepByNight(sleepLogs);
+  const lastNightMin = nights[nights.length - 1].min;
+  const loggedNights = nights.filter((n) => n.min > 0);
+  const shortNightCount = loggedNights.filter((n) => n.min < SHORT_SLEEP_THRESHOLD_MIN).length;
 
   const hasWeight = weights.length > 0 || hasProfileSetup;
   const latestWeight = weights[weights.length - 1]?.kg ?? goals.weightKg;
@@ -219,7 +224,7 @@ export default function FitnessHomeScreen() {
     const weeks = Math.max(1, Math.round(days / 7));
     const sign = diff > 0 ? "+" : diff < 0 ? "−" : "";
     return `${sign}${Math.abs(diff).toFixed(1)} kg in ${weeks} ${weeks === 1 ? "week" : "weeks"}`;
-  }, [weights, goals.goalKg]);
+  }, [weights, goals.goalKg, hasWeight]);
 
   const weightSparkPoints = useMemo(() => {
     if (recentWeights.length < 2) {
@@ -246,14 +251,14 @@ export default function FitnessHomeScreen() {
     if (energy === "low") {
       return "Low is fine. Keep the gym light today, 25 minutes is enough.";
     }
-    if (lastSleep && lastSleep.durationMin < SHORT_SLEEP_THRESHOLD_MIN) {
-      return `You slept ${formatSpacedSleep(lastSleep.durationMin)}. Keep intensity steady and hydrate well.`;
+    if (lastNightMin > 0 && lastNightMin < SHORT_SLEEP_THRESHOLD_MIN) {
+      return `You slept ${formatSpacedSleep(lastNightMin)}. Keep intensity steady and hydrate well.`;
     }
-    if (lastSleep) {
-      return `You slept ${formatSpacedSleep(lastSleep.durationMin)}. Good day for a heavier session.`;
+    if (lastNightMin > 0) {
+      return `You slept ${formatSpacedSleep(lastNightMin)}. Good day for a heavier session.`;
     }
     return "Track your steps, workout, and sleep tonight to get tailored coaching.";
-  }, [energy, lastSleep]);
+  }, [energy, lastNightMin]);
 
   if (loading) {
     return (
@@ -336,20 +341,30 @@ export default function FitnessHomeScreen() {
         <View style={styles.gymCard}>
           <View style={{ flex: 1 }}>
             <Text style={styles.gymEyebrow}>
-              {hasWorkoutToday ? "Today" : "Workout"}
+              {running ? "Running now" : hasWorkoutToday ? "Today" : "Workout"}
             </Text>
             <Text style={styles.gymTitle}>
-              {hasWorkoutToday ? "Session done" : "Start a session"}
+              {running
+                ? running.runningSince === null
+                  ? "Workout paused"
+                  : "Workout is on"
+                : hasWorkoutToday
+                  ? workouts.length === 1
+                    ? "Session done"
+                    : `${workouts.length} sessions done`
+                  : "Start a session"}
             </Text>
             <Text style={styles.gymSub}>
-              {hasWorkoutToday
+              {running
+                ? `${Math.floor(workoutMs(running) / 60_000)} min so far`
+                : hasWorkoutToday
                 ? `${todayWorkoutMin} min, about ${todayWorkoutKcal} kcal`
                 : "Gym, run, home, or walk"}
             </Text>
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                router.push("/fitWorkout" as any);
+                router.push((running ? "/fitWorkout" : "/fitWorkout?start=1") as any);
               }}
               style={({ pressed }) => [
                 styles.startPill,
@@ -357,9 +372,20 @@ export default function FitnessHomeScreen() {
               ]}
             >
               <Text style={styles.startPillText}>
-                {hasWorkoutToday ? "Start another" : "Start now"}
+                {running ? "Open" : hasWorkoutToday ? "Start another" : "Start now"}
               </Text>
             </Pressable>
+            {hasWorkoutToday && (
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: "/healthDayDetail", params: { date: day } } as any)
+                }
+                accessibilityRole="button"
+                style={styles.gymLink}
+              >
+                <Text style={styles.gymLinkText}>See or remove</Text>
+              </Pressable>
+            )}
           </View>
 
           <FitAthleteFigure move="curl" width={136} height={152} bare />
@@ -379,25 +405,24 @@ export default function FitnessHomeScreen() {
             <Text style={styles.halfVal} numberOfLines={1}>
               {activeSleep
                 ? "Sleeping..."
-                : lastSleep
-                  ? formatSpacedSleep(lastSleep.durationMin)
-                  : "0 h"}
+                : lastNightMin > 0
+                  ? formatSpacedSleep(lastNightMin)
+                  : "Not logged"}
             </Text>
 
             <Svg width="100%" height={50} viewBox="0 0 126 50">
               <Line
                 x1={0}
-                y1={13}
+                y1={Math.max(8, 46 - (goals.sleepGoalMin / 60) * 4.7)}
                 x2={126}
-                y2={13}
+                y2={Math.max(8, 46 - (goals.sleepGoalMin / 60) * 4.7)}
                 stroke="#b4bac9"
                 strokeWidth={1.5}
                 strokeDasharray="3 4"
               />
-              {Array.from({ length: 7 }).map((_, idx) => {
-                const log = recent7Sleep[idx - Math.max(0, 7 - recent7Sleep.length)];
+              {nights.map((night, idx) => {
                 const x = 9 + idx * 18;
-                if (!log) {
+                if (night.min === 0) {
                   return (
                     <Line
                       key={idx}
@@ -411,10 +436,10 @@ export default function FitnessHomeScreen() {
                     />
                   );
                 }
-                const hrs = log.durationMin / 60;
+                const hrs = night.min / 60;
                 const topY = Math.max(8, Math.min(40, 46 - hrs * 4.7));
                 const col =
-                  log.durationMin < SHORT_SLEEP_THRESHOLD_MIN
+                  night.min < SHORT_SLEEP_THRESHOLD_MIN
                     ? "#f0a020"
                     : "#5b4fd6";
                 return (
@@ -435,7 +460,9 @@ export default function FitnessHomeScreen() {
             <Text style={styles.halfFoot} numberOfLines={1}>
               {activeSleep
                 ? "Tap when awake"
-                : recent7Sleep.length > 0
+                : lastNightMin === 0
+                  ? "Tap to log last night"
+                  : loggedNights.length > 0
                   ? `${shortNightCount} short ${shortNightCount === 1 ? "night" : "nights"} in 7`
                   : "Tap to log sleep"}
             </Text>
@@ -672,6 +699,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  gymLink: { minHeight: 40, justifyContent: "center" },
+  gymLinkText: { fontSize: 13.5, fontWeight: "700", color: "#cfcde8" },
   startPillText: {
     fontSize: 15,
     fontWeight: "700",

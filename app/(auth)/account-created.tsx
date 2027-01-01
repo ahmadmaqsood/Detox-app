@@ -1,7 +1,7 @@
 /**
  * Account Created Celebration Screen ("You're in")
  * - Bursting confetti rays + joyful laughing avatar
- * - "You're in" / "Your three habits are on your home screen."
+ * - "You're in" / "Your habits are on your home screen."
  * - Subtle email verification link reminder with Resend option
  * - Bottom Mint CTA ("Start my first day") → `/(drawer)/(tabs)/today`
  */
@@ -27,12 +27,14 @@ export default function AccountCreatedScreen() {
     verificationSent?: string;
   }>();
 
-  const [resent, setResent] = useState(false);
+  const firstSendFailed = params.verificationSent !== "1";
+  const [resend, setResend] = useState<"idle" | "sending" | "sent" | "failed">("idle");
 
   const onResendVerification = async () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setResend("sending");
     const ok = await resendCurrentUserVerificationEmail().catch(() => false);
-    if (ok) setResent(true);
+    setResend(ok ? "sent" : "failed");
   };
 
   return (
@@ -43,19 +45,29 @@ export default function AccountCreatedScreen() {
         <AuthAvatar mood="celebrate" size={118} />
         <Text style={styles.title}>You're in</Text>
         <Text style={styles.subtitle}>
-          Your three habits are on your home screen.
+          Your habits are on your home screen.
         </Text>
 
         {params.email ? (
           <View style={styles.verifyPill}>
             <Text style={styles.verifyText}>
-              {resent
-                ? `Verification link re-sent to ${params.email}`
-                : `Check ${params.email} to verify your email`}
+              {resend === "sent"
+                ? `Verification link sent to ${params.email}. Check spam too.`
+                : resend === "failed"
+                  ? "Couldn't send the link. Wait a minute and try again."
+                  : firstSendFailed
+                    ? `We couldn't email ${params.email} yet`
+                    : `Check ${params.email} to verify your email`}
             </Text>
-            {!resent ? (
-              <Pressable onPress={onResendVerification} hitSlop={8}>
-                <Text style={styles.resendLink}>Resend</Text>
+            {resend !== "sent" ? (
+              <Pressable
+                onPress={onResendVerification}
+                disabled={resend === "sending"}
+                hitSlop={8}
+              >
+                <Text style={styles.resendLink}>
+                  {resend === "sending" ? "Sending..." : firstSendFailed ? "Send" : "Resend"}
+                </Text>
               </Pressable>
             ) : null}
           </View>
@@ -114,6 +126,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   verifyText: {
+    flexShrink: 1,
     fontSize: 12.5,
     fontWeight: "600",
     color: AUTH_COLORS.mintDark,

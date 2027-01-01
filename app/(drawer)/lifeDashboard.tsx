@@ -1,3 +1,4 @@
+import { todayISO } from "@/lib/dateUtils";
 import { Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { PlatformSymbol } from "@/components/PlatformSymbol";
@@ -41,10 +42,6 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 export default function LifeDashboardScreen() {
   const t = useAppTheme();
@@ -95,8 +92,9 @@ export default function LifeDashboardScreen() {
     setNightReflection(journal?.nightReflection ?? "");
     setPatterns(summarizeUrgePatterns(urges));
 
-    const done = rows.filter((r) => r.completed).length;
-    const rate = rows.length ? done / rows.length : 1;
+    const counted = rows.filter((r) => !r.excused);
+    const done = counted.filter((r) => r.completed).length;
+    const rate = counted.length ? done / counted.length : 1;
     const move = movementHeuristic({
       steps: metrics?.steps ?? 0,
       exerciseMinutes: exMin,

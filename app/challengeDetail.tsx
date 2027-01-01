@@ -50,8 +50,9 @@ export default function ChallengeDetailScreen() {
         getTodayHabits().catch(() => []),
       ]);
       setAllChallenges(all);
-      setTodayTotal(todayHabits.length);
-      setTodayDone(todayHabits.filter((h) => h.completed === 1).length);
+      const counted = todayHabits.filter((h) => !h.excused);
+      setTodayTotal(counted.length);
+      setTodayDone(counted.filter((h) => h.completed === 1).length);
     } finally {
       setLoading(false);
     }

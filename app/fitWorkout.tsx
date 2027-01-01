@@ -1,8 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import { useRouter } from "expo-router";
-import { useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useState } from "react";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
@@ -11,13 +11,18 @@ import {
   type FitAthleteMove,
 } from "@/components/health/figures/FitAthleteFigure";
 import { DarkStageBg } from "@/components/health/HealthPrimitives";
-import { todayISO } from "@/lib/dateUtils";
 import { calculateWorkoutKcal } from "@/lib/health/calculations";
 import {
-  getGoalsOrDefaults,
-  makeId,
-  saveWorkoutRecord,
-} from "@/lib/health/healthStorage";
+  getActiveWorkout,
+  MAX_WORKOUT_MIN,
+  logWorkout,
+  pauseOrResume,
+  setActiveWorkout,
+  startWorkout,
+  workoutMs,
+  type ActiveWorkout,
+} from "@/lib/health/activeWorkout";
+import { getGoalsOrDefaults } from "@/lib/health/healthStorage";
 import type { WorkoutType } from "@/lib/health/types";
 
 const MODE_CONFIG: Record<
@@ -79,49 +84,101 @@ function ringArcPath(r: number, q: number): string {
  * - 4 mode pills (Gym/Run/Home/Walk -> curl/run/pushups/walk)
  * - 304px progress ring (inner #1d1d42 disc, #7af1c7 arc for min/45) around Athlete
  * - Live timer + "About X kcal" & "Y min to goal" stat pills + mode tip
- * - Split footer row: Pause/Resume (left) + Finish (right mint pill)
+ * - Footer: Start or "Already done", then Pause/Resume and Finish
  */
 export default function FitWorkoutScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { start } = useLocalSearchParams<{ start?: string }>();
   const [type, setType] = useState<WorkoutType>("gym");
-  const [running, setRunning] = useState(true);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [workout, setWorkout] = useState<ActiveWorkout | null>(null);
+  const [ready, setReady] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [weightKg, setWeightKg] = useState(70);
-  const startedAtRef = useRef<string>(new Date().toISOString());
+  /** Minutes of a workout that is already over; null while the timer is shown. */
+  const [pastMin, setPastMin] = useState<number | null>(null);
+
+  const running = workout !== null && workout.runningSince !== null;
+
+  const update = (next: ActiveWorkout | null) => {
+    setWorkout(next);
+    setNow(Date.now());
+    void setActiveWorkout(next);
+  };
 
   useEffect(() => {
-    void getGoalsOrDefaults().then((g) => setWeightKg(g.weightKg));
-  }, []);
+    let left = false;
+    void Promise.all([getGoalsOrDefaults(), getActiveWorkout()]).then(([g, open]) => {
+      if (left) return;
+      setWeightKg(g.weightKg);
+      const current = open ?? (start ? startWorkout("gym") : null);
+      if (current) {
+        setType(current.type);
+        setWorkout(current);
+        if (!open) void setActiveWorkout(current);
+      }
+      setNow(Date.now());
+      setReady(true);
+    });
+    return () => {
+      left = true;
+    };
+  }, [start]);
 
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [running]);
 
   const cfg = MODE_CONFIG[type];
-  const mins = elapsedSec / 60;
+  const elapsedSec = workout ? Math.floor(workoutMs(workout, now) / 1000) : 0;
+  const mins = pastMin ?? elapsedSec / 60;
   const kcal = calculateWorkoutKcal(type, weightKg, mins);
-  const mm = String(Math.floor(elapsedSec / 60)).padStart(1, "0");
+  const mm = String(Math.floor(elapsedSec / 60));
   const ss = String(elapsedSec % 60).padStart(2, "0");
   const arcD = ringArcPath(139, mins / GOAL_MIN);
 
-  const handleFinish = async () => {
-    setRunning(false);
-    const saveMin = Math.max(1, Math.round(mins));
-    const saveKcal = Math.max(1, calculateWorkoutKcal(type, weightKg, saveMin));
-    await saveWorkoutRecord({
-      id: makeId("wo"),
-      type,
-      startedAt: startedAtRef.current,
-      endedAt: new Date().toISOString(),
-      localDate: todayISO(),
-      minutes: saveMin,
-      kcal: saveKcal,
-    });
+  const chooseType = (next: WorkoutType) => {
+    Haptics.selectionAsync().catch(() => {});
+    setType(next);
+    if (workout) update({ ...workout, type: next });
+  };
+
+  const stepPast = (by: number) => {
+    Haptics.selectionAsync().catch(() => {});
+    setPastMin((m) => Math.max(5, Math.min(MAX_WORKOUT_MIN, (m ?? 30) + by)));
+  };
+
+  const save = async (minutes: number, startedAt: string) => {
+    await logWorkout(type, minutes, startedAt);
+    await setActiveWorkout(null);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     router.back();
+  };
+
+  const discard = () => {
+    void setActiveWorkout(null);
+    router.back();
+  };
+
+  const handleFinish = () => {
+    if (!workout) return;
+    const ms = workoutMs(workout);
+    if (ms >= 60_000) return void save(Math.round(ms / 60_000), workout.startedAt);
+    Alert.alert("Less than a minute", "Nothing is saved for such a short workout.", [
+      { text: "Keep going", style: "cancel" },
+      { text: "Stop", style: "destructive", onPress: discard },
+    ]);
+  };
+
+  const handleClose = () => {
+    if (!workout) return router.back();
+    Alert.alert("Leave this screen?", "The timer goes on. Open Fitness to come back to it.", [
+      { text: "Stay", style: "cancel" },
+      { text: "Delete workout", style: "destructive", onPress: discard },
+      { text: "Leave it running", onPress: () => router.back() },
+    ]);
   };
 
   return (
@@ -139,7 +196,7 @@ export default function FitWorkoutScreen() {
       {/* Header */}
       <View style={styles.header}>
         <Pressable
-          onPress={() => router.back()}
+          onPress={handleClose}
           hitSlop={10}
           style={styles.closeBtn}
           accessibilityLabel="Close workout"
@@ -157,10 +214,8 @@ export default function FitWorkoutScreen() {
           return (
             <Pressable
               key={t}
-              onPress={() => {
-                Haptics.selectionAsync().catch(() => {});
-                setType(t);
-              }}
+              onPress={() => chooseType(t)}
+              accessibilityState={{ selected: active }}
               style={[styles.modePill, active && styles.modePillActive]}
             >
               <Text style={[styles.modeText, active && styles.modeTextActive]}>
@@ -211,9 +266,29 @@ export default function FitWorkoutScreen() {
           </View>
         </View>
 
-        <Text style={styles.timer}>
-          {mm}:{ss}
-        </Text>
+        {pastMin === null ? (
+          <Text style={styles.timer}>
+            {mm}:{ss}
+          </Text>
+        ) : (
+          <View style={styles.pastRow}>
+            <Pressable
+              onPress={() => stepPast(-5)}
+              style={styles.pastBtn}
+              accessibilityLabel="5 minutes less"
+            >
+              <Ionicons name="remove" size={22} color="#ffffff" />
+            </Pressable>
+            <Text style={styles.timer}>{pastMin} min</Text>
+            <Pressable
+              onPress={() => stepPast(5)}
+              style={styles.pastBtn}
+              accessibilityLabel="5 minutes more"
+            >
+              <Ionicons name="add" size={22} color="#ffffff" />
+            </Pressable>
+          </View>
+        )}
 
         <View style={styles.pillsRow}>
           <View style={styles.statPill}>
@@ -228,33 +303,79 @@ export default function FitWorkoutScreen() {
           </View>
         </View>
 
-        <Text style={styles.tip}>{cfg.tip}</Text>
+        <Text style={styles.tip}>
+          {pastMin === null ? cfg.tip : "How long was it? It is saved as finished just now."}
+        </Text>
       </View>
 
       {/* Split Footer CTAs */}
       <View style={styles.footerRow}>
-        <Pressable
-          onPress={() => {
-            Haptics.selectionAsync().catch(() => {});
-            setRunning((v) => !v);
-          }}
-          style={({ pressed }) => [styles.pauseBtn, pressed && { opacity: 0.85 }]}
-        >
-          <Text style={styles.pauseText}>{running ? "Pause" : "Resume"}</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={handleFinish}
-          style={({ pressed }) => [styles.finishBtn, pressed && { opacity: 0.88 }]}
-        >
-          <Text style={styles.finishText}>Finish</Text>
-        </Pressable>
+        {!ready ? null : pastMin !== null ? (
+          <>
+            <FooterButton label="Back" onPress={() => setPastMin(null)} />
+            <FooterButton
+              label="Save"
+              main
+              onPress={() =>
+                void save(pastMin, new Date(Date.now() - pastMin * 60_000).toISOString())
+              }
+            />
+          </>
+        ) : workout ? (
+          <>
+            <FooterButton
+              label={running ? "Pause" : "Resume"}
+              onPress={() => update(pauseOrResume(workout))}
+            />
+            <FooterButton label="Finish" main onPress={handleFinish} />
+          </>
+        ) : (
+          <>
+            <FooterButton label="Already done" onPress={() => setPastMin(30)} />
+            <FooterButton label="Start" main onPress={() => update(startWorkout(type))} />
+          </>
+        )}
       </View>
     </View>
   );
 }
 
+function FooterButton({
+  label,
+  main,
+  onPress,
+}: {
+  label: string;
+  main?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={() => {
+        Haptics.selectionAsync().catch(() => {});
+        onPress();
+      }}
+      accessibilityRole="button"
+      style={({ pressed }) => [
+        main ? styles.finishBtn : styles.pauseBtn,
+        pressed && { opacity: 0.86 },
+      ]}
+    >
+      <Text style={main ? styles.finishText : styles.pauseText}>{label}</Text>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
+  pastRow: { flexDirection: "row", alignItems: "center", gap: 18 },
+  pastBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: "rgba(255,255,255,0.14)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   root: { flex: 1, backgroundColor: "#0b0e1d" },
   header: {
     flexDirection: "row",

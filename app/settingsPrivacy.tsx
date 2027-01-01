@@ -6,9 +6,17 @@
  * - Sharing (Allow share cards) + Mint urge-notes privacy assurance
  */
 
+import * as LocalAuthentication from "expo-local-authentication";
 import { useFocusEffect, useRouter } from "expo-router";
 import React, { useCallback, useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  Alert,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
@@ -50,6 +58,21 @@ export default function SettingsPrivacyScreen() {
   }
 
   const toggle = async (key: keyof PrivacyPrefs, val: boolean) => {
+    if (key === "lockWithFingerprint" && val) {
+      const level = await LocalAuthentication.getEnrolledLevelAsync();
+      if (level === LocalAuthentication.SecurityLevel.NONE) {
+        Alert.alert(
+          "Set up a screen lock first",
+          "Add a fingerprint, face or PIN in your phone's settings, then turn this on.",
+        );
+        return;
+      }
+      // Prove it works before the app starts depending on it.
+      const check = await LocalAuthentication.authenticateAsync({
+        promptMessage: "Turn on app lock",
+      });
+      if (!check.success) return;
+    }
     setPrefs((prev) => (prev ? { ...prev, [key]: val } : prev));
     const next = await updatePrivacyPrefs({ [key]: val });
     setPrefs(next.privacy);
@@ -97,7 +120,11 @@ export default function SettingsPrivacyScreen() {
             />
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>Hide in recent apps</Text>
-              <Text style={styles.rowSub}>Shows a plain screen instead</Text>
+              <Text style={styles.rowSub}>
+                {Platform.OS === "android"
+                  ? "Shows a plain screen and blocks screenshots"
+                  : "Shows a plain screen instead"}
+              </Text>
             </View>
             <SpiritualToggle
               value={prefs.hideInRecentApps}

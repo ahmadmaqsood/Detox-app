@@ -18,6 +18,16 @@ import {
   getRiskiestRelapseHour,
   getUrgeLogs,
 } from './firestoreDatabase';
+import { todayISO, toLocalISO } from './dateUtils';
+import { getAppSettings } from './settings/settingsStorage';
+import { countPrayersDone } from './spiritual/spiritualCalculations';
+import { isFastingDay } from './spiritual/deenDayRules';
+import {
+  getDailyPrayerRecord,
+  getDeenSettings,
+  getFastingState,
+  getRamadanState,
+} from './spiritual/spiritualStorage';
 import { evaluateUserLevel, type UserLevelState } from './userLevel';
 import { getCurrentDailyTargets, getDailySnapshotsRange } from './health/healthStorage';
 
@@ -76,6 +86,10 @@ export type UserContext = UserLevelState & {
   recentUrges: RecentUrgeSummary[];
   recentDaysSummary: RecentDayHabitSummary[];
   habitPerformance14d: HabitPerformanceSummary[];
+  /** Settings → Privacy → "What the coach can read". Data that is off is left empty here. */
+  access: { habits: boolean; urges: boolean; prayers: boolean; meals: boolean };
+  prayersDoneToday: number;
+  fastingToday: boolean;
 };
 
 function getTimeOfDay(): UserContext['timeOfDay'] {
@@ -100,7 +114,7 @@ function buildRecentHabitInsights(entries: DailyProgressEntry[]): {
     .map((day) => {
       const habitsArr = Array.isArray(day.habits) ? day.habits : [];
       const missed = habitsArr
-        .filter((h) => !h.completed)
+        .filter((h) => !h.completed && !h.excused)
         .map((h) => h.name);
       return {
         date: day.date,
@@ -120,6 +134,7 @@ function buildRecentHabitInsights(entries: DailyProgressEntry[]): {
   for (const day of sorted) {
     if (!Array.isArray(day.habits)) continue;
     for (const h of day.habits) {
+      if (h.excused) continue;
       const entry = statsMap.get(h.name) ?? {
         completedDays: 0,
         missedDays: 0,
@@ -161,6 +176,16 @@ function buildRecentHabitInsights(entries: DailyProgressEntry[]): {
 }
 
 export async function getUserContext(): Promise<UserContext> {
+  const { privacy } = await getAppSettings();
+  const access = {
+    habits: privacy.coachReadHabits,
+    urges: privacy.coachReadUrges,
+    prayers: privacy.coachReadPrayers,
+    meals: privacy.coachReadMeals,
+  };
+  const when = <T,>(allowed: boolean, read: () => Promise<T>, hidden: T) =>
+    allowed ? read().catch(() => hidden) : Promise.resolve(hidden);
+
   const [
     mode,
     metrics,
@@ -179,24 +204,40 @@ export async function getUserContext(): Promise<UserContext> {
     urgeLogs,
     healthSnaps,
     healthTarget,
+    prayerRecord,
+    fastingToday,
   ] = await Promise.all([
     getMode().catch(() => 'normal' as Mode),
     getMetrics().catch(() => null),
-    getTodayHabits().catch(() => []),
-    getGlobalStreak().catch(() => 0),
-    getGlobalLongestStreak().catch(() => 0),
+    when(access.habits, async () => (await getTodayHabits()).filter((h) => !h.excused), []),
+    when(access.habits, getGlobalStreak, 0),
+    when(access.habits, getGlobalLongestStreak, 0),
     getEntriesCompletionSummary().catch(() => ({ rate: 0, totalDays: 0 })),
-    getRelapseCountsLastTwoWindows().catch(() => ({ last30: 0, prev30: 0 })),
-    getRecentDailyEntries(14).catch(() => [] as DailyProgressEntry[]),
+    when(access.urges, getRelapseCountsLastTwoWindows, { last30: 0, prev30: 0 }),
+    when(access.habits, () => getRecentDailyEntries(14), [] as DailyProgressEntry[]),
     getDetoxEnabled().catch(() => false),
-    getDetoxStreak().catch(() => 0),
+    when(access.habits, getDetoxStreak, 0),
     getHardMode().catch(() => false),
-    getHardModeStreak().catch(() => 0),
-    getTopRelapseTrigger().catch(() => null),
-    getRiskiestRelapseHour().catch(() => null),
-    getUrgeLogs(5).catch(() => []),
+    when(access.habits, getHardModeStreak, 0),
+    when(access.urges, getTopRelapseTrigger, null),
+    when(access.urges, getRiskiestRelapseHour, null),
+    when(access.urges, () => getUrgeLogs(5), []),
     getDailySnapshotsRange(1).catch(() => []),
-    getCurrentDailyTargets().catch(() => null),
+    when(access.meals, getCurrentDailyTargets, null),
+    when(access.prayers, () => getDailyPrayerRecord(todayISO()), null),
+    when(
+      access.prayers,
+      async () => {
+        const [deen, ramadan, fasts] = await Promise.all([
+          getDeenSettings(),
+          getRamadanState(),
+          getFastingState(),
+        ]);
+        const today = todayISO();
+        return fasts.completedFastDates.includes(today) || isFastingDay(deen, ramadan, fasts, today);
+      },
+      false,
+    ),
   ]);
 
   const screenTime = metrics?.screenTime ?? 0;
@@ -223,7 +264,7 @@ export async function getUserContext(): Promise<UserContext> {
     buildRecentHabitInsights(recentEntries);
 
   const recentUrges: RecentUrgeSummary[] = urgeLogs.slice(0, 5).map((u) => ({
-    date: u.loggedAt?.slice(0, 10) ?? '',
+    date: u.loggedAt ? toLocalISO(new Date(u.loggedAt)) : '',
     intensity: u.intensity,
     triggerTag: u.triggerTag,
     note: u.note || undefined,
@@ -241,17 +282,20 @@ export async function getUserContext(): Promise<UserContext> {
     screenTime,
     sleepMinutes: metrics?.sleepMinutes || healthSnaps?.[0]?.sleepMin || 0,
     steps: metrics?.steps || healthSnaps?.[0]?.steps || 0,
-    waterGlasses: metrics?.waterGlasses || Math.round((healthSnaps?.[0]?.waterMl ?? 0) / 250),
+    waterGlasses: access.meals
+      ? metrics?.waterGlasses || Math.round((healthSnaps?.[0]?.waterMl ?? 0) / 250)
+      : 0,
     deepWorkMinutes: metrics?.deepWorkMinutes ?? 0,
-    dietKcalEaten: healthSnaps?.[0]?.kcal ?? 0,
+    dietKcalEaten: access.meals ? (healthSnaps?.[0]?.kcal ?? 0) : 0,
     dietKcalTarget: healthTarget?.kcal ?? 0,
-    dietProteinG: healthSnaps?.[0]?.proteinG ?? 0,
+    dietProteinG: access.meals ? (healthSnaps?.[0]?.proteinG ?? 0) : 0,
     dietProteinTargetG: healthTarget?.proteinG ?? 0,
-    dietWaterMl: healthSnaps?.[0]?.waterMl ?? 0,
+    dietWaterMl: access.meals ? (healthSnaps?.[0]?.waterMl ?? 0) : 0,
     moodRating: metrics?.moodRating,
     energyRating: metrics?.energyRating,
-    riskLevel: risk.level,
-    riskScore: risk.score,
+    // The score is built from habits, so it means nothing without them.
+    riskLevel: access.habits ? risk.level : 'safe',
+    riskScore: access.habits ? risk.score : 0,
     completedHabits: completed.map((h) => h.name),
     missedHabits: missed.map((h) => h.name),
     totalHabits: habits.length,
@@ -263,5 +307,8 @@ export async function getUserContext(): Promise<UserContext> {
     recentUrges,
     recentDaysSummary,
     habitPerformance14d,
+    access,
+    prayersDoneToday: prayerRecord ? countPrayersDone(prayerRecord) : 0,
+    fastingToday,
   };
 }

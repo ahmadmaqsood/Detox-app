@@ -13,6 +13,8 @@ import Svg, {
 
 import { CoachFigure } from "@/components/health/figures/CoachFigure";
 import { HealthBottomNav } from "@/components/health/HealthBottomNav";
+import { todayISO } from "@/lib/dateUtils";
+import { useLiveSync } from "@/lib/liveSync";
 import { calculateWeightForecast } from "@/lib/health/calculations";
 import {
   getAllWeightLogs,
@@ -106,6 +108,8 @@ export default function FitWeightProgressScreen() {
     }
   }, []);
 
+  useLiveSync("health", load);
+
   useFocusEffect(
     useCallback(() => {
       void load();
@@ -144,11 +148,11 @@ export default function FitWeightProgressScreen() {
     return `Steady over ${weeks} ${weeks === 1 ? "week" : "weeks"}`;
   }, [logs, goalKg]);
 
-  // Chart geometry (viewBox 0 0 314 210, Goal dashed line at y=178)
+  // Chart geometry (viewBox 0 0 314 210); the goal can be below or above the current weight
   const chart = useMemo(() => {
     const recent = logs.slice(-10);
     const kgs = recent.length > 0 ? recent.map((l) => l.kg) : [latestKg];
-    const topW = Math.ceil(Math.max(...kgs, goalKg + 2) + 0.5);
+    const topW = Math.ceil(Math.max(...kgs, goalKg) + 0.5);
     const botW = Math.min(goalKg, Math.floor(Math.min(...kgs)));
     const span = Math.max(2, topW - botW);
     const yFor = (val: number) => 24 + ((topW - val) / span) * (178 - 24);
@@ -173,6 +177,8 @@ export default function FitWeightProgressScreen() {
 
     const lastDot = dots[dots.length - 1];
     return {
+      firstDate: recent[0]?.localDate ?? null,
+      lastDate: recent.at(-1)?.localDate ?? null,
       gridVals,
       dots,
       actualPts: dots.map((d) => `${d.x.toFixed(1)},${d.y.toFixed(1)}`).join(" "),
@@ -192,7 +198,7 @@ export default function FitWeightProgressScreen() {
           : logs.filter(
             (l) => nowTs - new Date(l.localDate + "T12:00:00").getTime() <= days * 86_400_000,
           );
-      const list = filtered.length >= 2 ? filtered : logs.slice(-2);
+      const list = filtered;
       if (list.length < 2) return { delta: null as number | null, vals: [latestKg, latestKg] };
       const d = Math.round((list[list.length - 1].kg - list[0].kg) * 10) / 10;
       return { delta: d, vals: list.map((l) => l.kg) };
@@ -204,6 +210,22 @@ export default function FitWeightProgressScreen() {
       { label: "Since the start", ...buildWindow(null) },
     ];
   }, [logs, latestKg]);
+
+  const pace = forecast.weeklyPaceKg;
+  const paceText = pace === null ? "" : `${Math.abs(pace).toFixed(1)} kg a week`;
+  // Losing more than about 1% of body weight a week is more than doctors advise
+  const forecastNote =
+    pace === null
+      ? "After 3 weigh-ins over 14 days you see your pace and the date you get there."
+      : Math.abs(latestKg - goalKg) < 0.3
+        ? "You are at your goal. Keep weighing in once a week."
+        : forecast.forecastDateIso
+          ? pace > Math.max(1, latestKg * 0.01)
+            ? `You are losing ${paceText}. That is fast. Eat your full calories and talk to a doctor if it goes on.`
+            : `You planned ${plannedPaceKg} kg a week. Your real pace is ${paceText}.`
+          : Math.abs(pace) < 0.05
+            ? "Your weight is steady right now."
+            : `Your weight is going ${pace > 0 ? "down" : "up"} by ${paceText}, away from your goal.`;
 
   const formatSignedKg = (d: number | null) => {
     if (d == null) return "—";
@@ -272,7 +294,7 @@ export default function FitWeightProgressScreen() {
           ) : (
             <Svg width="100%" height={210} viewBox="0 0 314 210" style={{ marginTop: 14 }}>
               {/* 3 Gridlines */}
-              {[44.3, 88.9, 133.5].map((y, idx) => (
+              {[44.3, 88.9, 133.5].map((y) => (
                 <Line
                   key={y}
                   x1={34}
@@ -283,7 +305,7 @@ export default function FitWeightProgressScreen() {
                   strokeWidth={1.5}
                 />
               ))}
-              {[44.3, 88.9, 133.5].map((y, idx) => (
+              {[44.3, 88.9, 133.5].map((y, idx) => Math.abs(y - chart.goalY) < 14 ? null : (
                 <SvgText
                   key={`g_${y}`}
                   x={26}
@@ -300,16 +322,16 @@ export default function FitWeightProgressScreen() {
               {/* Dashed Indigo Goal Line */}
               <Line
                 x1={34}
-                y1={178}
+                y1={chart.goalY}
                 x2={310}
-                y2={178}
+                y2={chart.goalY}
                 stroke="#4f3eef"
                 strokeWidth={2}
                 strokeDasharray="4 5"
               />
               <SvgText
                 x={28}
-                y={182}
+                y={chart.goalY + 4}
                 textAnchor="end"
                 fontSize="11.5"
                 fontWeight="800"
@@ -319,16 +341,18 @@ export default function FitWeightProgressScreen() {
               </SvgText>
 
               {/* Forecast Dotted Line */}
-              <Line
-                x1={chart.lastDot.x}
-                y1={chart.lastDot.y}
-                x2={294}
-                y2={178}
-                stroke="#8fd9bf"
-                strokeWidth={4}
-                strokeLinecap="round"
-                strokeDasharray="1 9"
-              />
+              {forecast.forecastDateIso && (
+                <Line
+                  x1={chart.lastDot.x}
+                  y1={chart.lastDot.y}
+                  x2={294}
+                  y2={chart.goalY}
+                  stroke="#8fd9bf"
+                  strokeWidth={4}
+                  strokeLinecap="round"
+                  strokeDasharray="1 9"
+                />
+              )}
 
               {/* Actual Green Line */}
               {chart.dots.length >= 2 && (
@@ -358,7 +382,7 @@ export default function FitWeightProgressScreen() {
               {/* Goal Endpoint Dot */}
               <Circle
                 cx={294}
-                cy={178}
+                cy={chart.goalY}
                 r={7}
                 fill="#4f3eef"
                 stroke="#ffffff"
@@ -367,10 +391,10 @@ export default function FitWeightProgressScreen() {
 
               {/* X-Axis Labels */}
               <SvgText x={42} y={204} fontSize="12" fontWeight="600" fill="#5c6475">
-                {firstLog ? formatShortDate(firstLog.localDate) : "Start"}
+                {chart.dots.length >= 2 && chart.firstDate ? formatShortDate(chart.firstDate) : ""}
               </SvgText>
               <SvgText x={200} y={204} textAnchor="middle" fontSize="12" fontWeight="600" fill="#5c6475">
-                Today
+                {chart.lastDate === todayISO() ? "Today" : chart.lastDate ? formatShortDate(chart.lastDate) : ""}
               </SvgText>
               <SvgText x={308} y={204} textAnchor="end" fontSize="12" fontWeight="600" fill="#5c6475">
                 {forecast.forecastDateIso ? formatShortDate(forecast.forecastDateIso) : `${goalKg} kg`}
@@ -387,10 +411,15 @@ export default function FitWeightProgressScreen() {
               : `Your goal is ${goalKg} kg.`}
           </Text>
           <Text style={styles.forecastSub}>
-            {forecast.forecastDateIso && forecast.weeklyPaceKg != null
-              ? `You planned ${plannedPaceKg.toFixed(1)} kg a week. Your real pace is ${Math.abs(forecast.weeklyPaceKg).toFixed(1)} kg. That's steady and safe.`
-              : "Log at least 3 weigh-ins across 14 days to calculate your real weekly pace and arrival date."}
+            {forecastNote}
           </Text>
+          <Pressable
+            onPress={() => router.push("/(drawer)/diet?setup=1" as any)}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.goalBtn, pressed && { opacity: 0.85 }]}
+          >
+            <Text style={styles.goalBtnText}>Change goal</Text>
+          </Pressable>
         </View>
 
         {/* 3. 3-Row Changes Card w/ Mini Sparklines */}
@@ -509,6 +538,16 @@ const styles = StyleSheet.create({
     color: "#e6e3ff",
   },
 
+  goalBtn: {
+    alignSelf: "flex-start",
+    minHeight: 44,
+    marginTop: 6,
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    backgroundColor: "rgba(255,255,255,0.18)",
+    justifyContent: "center",
+  },
+  goalBtnText: { fontSize: 14, fontWeight: "700", color: "#ffffff" },
   changeRow: {
     minHeight: 56,
     flexDirection: "row",

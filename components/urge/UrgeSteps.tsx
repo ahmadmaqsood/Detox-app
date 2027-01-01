@@ -225,21 +225,21 @@ export function BreathingStepView({
   }, [phase, paused, finished]);
 
   const phaseColor =
-    phase === "in" ? "#7af1c7" : phase === "hold" ? "#b7aeff" : "#8cc6ff";
+    phase === "in" ? "#7af1c7" : phase === "hold" ? "#F5B94C" : "#8cc6ff";
   const phaseLabel =
     finished
       ? "All done"
       : phase === "in"
-        ? "Breathe in"
+        ? "In"
         : phase === "hold"
           ? "Hold"
-          : "Breathe out";
+          : "Out";
   const subtitle =
     phase === "in"
-      ? "Through your nose. Watch the lungs fill."
+      ? "Breathe in slowly through your nose."
       : phase === "hold"
-        ? "Keep it gentle. Shoulders relaxed."
-        : "Slowly through your mouth. Let it all go.";
+        ? "Keep the air in. Shoulders soft"
+        : "Slowly out. Let your shoulders drop.";
 
   // 3-arc outer ring geometry
   const ringSize = 266;
@@ -295,13 +295,62 @@ export function BreathingStepView({
       />
 
       <View style={styles.breathBody}>
-        <View style={styles.titleCenter}>
-          <Text style={[styles.stepBigTitle, { color: p.textPrimary }]}>
-            {step.title}
-          </Text>
-          <Text style={[styles.stepSubtitle, { color: p.textSecondary }]}>
-            {subtitle}
-          </Text>
+        {/* 3 Top Phase Pills (In / Hold / Out) */}
+        <View style={styles.phasePillsRow}>
+          {[
+            {
+              key: "in" as BreathPhaseKind,
+              title: "In",
+              sec: `${inhale} seconds`,
+              bg: "#7af1c7",
+              ink: "#06261B",
+            },
+            {
+              key: "hold" as BreathPhaseKind,
+              title: "Hold",
+              sec: `${hold} seconds`,
+              bg: "#F5B94C",
+              ink: "#231904",
+            },
+            {
+              key: "out" as BreathPhaseKind,
+              title: "Out",
+              sec: `${exhale} seconds`,
+              bg: "#8cc6ff",
+              ink: "#091E36",
+            },
+          ].map((pill) => {
+            const active = !finished && phase === pill.key;
+            return (
+              <View
+                key={pill.key}
+                style={[
+                  styles.phasePillBox,
+                  {
+                    backgroundColor: active ? pill.bg : p.card,
+                    borderColor: active ? pill.bg : p.cardBorder,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.phasePillTitle,
+                    { color: active ? pill.ink : p.textPrimary },
+                  ]}
+                >
+                  {pill.title}
+                </Text>
+                <Text
+                  style={[
+                    styles.phasePillSec,
+                    { color: active ? pill.ink : p.textSecondary },
+                  ]}
+                >
+                  {pill.sec}
+                </Text>
+              </View>
+            );
+          })}
         </View>
 
         {/* 3-Arc Ring + Animated Cross-Legged Lung Figure */}
@@ -330,7 +379,7 @@ export function BreathingStepView({
             {holdProgress > 0.01 && (
               <Path
                 d={describeArc(c, c, r, holdStart, holdStart + (holdEnd - holdStart) * holdProgress)}
-                stroke="#b7aeff"
+                stroke="#F5B94C"
                 strokeWidth={8}
                 strokeLinecap="round"
                 fill="none"
@@ -350,53 +399,45 @@ export function BreathingStepView({
           <BreathFigure size={198} phase={phase} fill={lungFill} paused={paused || finished} />
         </View>
 
-        {/* Big Phase Countdown Inline */}
+        {/* Big Phase Countdown Inline ("Hold 3") */}
         <View style={styles.inlinePhaseRow}>
+          <Text style={[styles.phaseLabelInline, { color: phaseColor }]}>
+            {phaseLabel}
+          </Text>
           {!finished && (
-            <Text style={[styles.phaseCountBig, { color: phaseColor }]}>
+            <Text style={[styles.phaseCountBig, { color: p.textPrimary }]}>
               {Math.max(1, phaseRemaining)}
             </Text>
           )}
-          <Text style={[styles.phaseLabelInline, { color: p.textPrimary }]}>
-            {phaseLabel}
-          </Text>
         </View>
 
-        {/* Cosine 3-segment Breathing Wave Card */}
-        <View
-          style={[
-            styles.waveCard,
-            { backgroundColor: p.card, borderColor: p.cardBorder },
-          ]}
-        >
-          <View style={styles.waveTopRow}>
-            <Text style={[styles.waveTopLabel, { color: p.textPrimary }]}>
-              Breath {cycleIdx + 1} of {totalCycles}
-            </Text>
-            <Text style={[styles.waveTopTime, { color: p.textSecondary }]}>
-              {formatTimerMMSS(timeLeft)} left
-            </Text>
-          </View>
+        <Text style={[styles.stepSubtitle, { color: p.textSecondary, textAlign: "center" }]}>
+          {subtitle}
+        </Text>
 
-          <Svg width="100%" height={54} viewBox={`0 0 ${waveW} 54`}>
-            <Path d={segPath(0, inhale)} stroke="#7af1c7" strokeWidth={3.2} strokeLinecap="round" opacity={phase === "in" ? 1 : 0.32} fill="none" />
-            <Path d={segPath(inhale, inhale + hold)} stroke="#b7aeff" strokeWidth={3.2} strokeLinecap="round" opacity={phase === "hold" ? 1 : 0.32} fill="none" />
-            <Path d={segPath(inhale + hold, cycleLen)} stroke="#8cc6ff" strokeWidth={3.2} strokeLinecap="round" opacity={phase === "out" ? 1 : 0.32} fill="none" />
-            <Circle cx={dotX} cy={dotY} r={8.5} fill={phaseColor} fillOpacity={0.28} />
-            <Circle cx={dotX} cy={dotY} r={4.8} fill="#FFFFFF" stroke={phaseColor} strokeWidth={2.2} />
-          </Svg>
-
-          <View style={styles.waveLegendRow}>
-            <Text style={[styles.waveLegend, { color: phase === "in" ? "#7af1c7" : p.textMuted, fontWeight: phase === "in" ? "700" : "500" }]}>
-              In, {inhale} sec
-            </Text>
-            <Text style={[styles.waveLegend, { color: phase === "hold" ? "#b7aeff" : p.textMuted, fontWeight: phase === "hold" ? "700" : "500" }]}>
-              Hold, {hold} sec
-            </Text>
-            <Text style={[styles.waveLegend, { color: phase === "out" ? "#8cc6ff" : p.textMuted, fontWeight: phase === "out" ? "700" : "500" }]}>
-              Out, {exhale} sec
-            </Text>
+        {/* Round Dots + Round X of Y */}
+        <View style={styles.roundDotsRow}>
+          <View style={styles.dotsCluster}>
+            {Array.from({ length: totalCycles }).map((_, idx) => (
+              <View
+                key={idx}
+                style={[
+                  styles.roundDot,
+                  {
+                    backgroundColor:
+                      idx < cycleIdx
+                        ? "#7af1c7"
+                        : idx === cycleIdx
+                          ? p.textPrimary
+                          : p.track,
+                  },
+                ]}
+              />
+            ))}
           </View>
+          <Text style={[styles.roundText, { color: p.textSecondary }]}>
+            Round {Math.min(totalCycles, cycleIdx + 1)} of {totalCycles}
+          </Text>
         </View>
       </View>
 
@@ -493,17 +534,27 @@ export function RepsStepView({
 
   const [reps, setReps] = useState(0);
   const [autoCountOn, setAutoCountOn] = useState(false);
+  const [manualMode, setManualMode] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [goingDown, setGoingDown] = useState(true);
   const ringPulse = useSharedValue(1);
   const done = reps >= targetReps;
 
-  // Rhythm pacing cue synced to athlete figure
+  // Rhythm pacing cue synced to athlete figure (+ auto-counts reps when in guided mode)
   useEffect(() => {
-    if (done) return;
+    if (done || paused) return;
     const halfPeriod = move === "pushups" ? 1300 : 1450;
-    const t = setInterval(() => setGoingDown((v) => !v), halfPeriod);
+    const t = setInterval(() => {
+      setGoingDown((prevDown) => {
+        // Complete a rep when transitioning from Up -> Down (after finishing Up phase)
+        if (!prevDown && !manualMode) {
+          incrementRep.current();
+        }
+        return !prevDown;
+      });
+    }, halfPeriod);
     return () => clearInterval(t);
-  }, [move, done]);
+  }, [move, done, paused, manualMode]);
 
   const incrementRep = useRef<() => void>(() => {});
   incrementRep.current = () => {
@@ -626,11 +677,11 @@ export function RepsStepView({
             {step.title}
           </Text>
           <Text style={[styles.stepSubtitle, { color: p.textSecondary }]}>
-            Move with the figure. Tap after every rep.
+            Move with the figure
           </Text>
         </View>
 
-        {/* Segmented Ring + Animated Character */}
+        {/* Segmented Ring + Down/Up Badge + Animated Character */}
         <Animated.View
           style={[
             styles.figureRingStage,
@@ -657,75 +708,50 @@ export function RepsStepView({
             ))}
           </Svg>
 
-          <AthleteFigure move={move} size={184} paused={done} />
+          {/* Down / Up pill inside top of ring */}
+          {!done && (
+            <View
+              style={[
+                styles.ringCuePill,
+                {
+                  backgroundColor: p.card,
+                  borderColor: p.cardBorder,
+                },
+              ]}
+            >
+              <Text style={[styles.ringCueText, { color: p.textPrimary }]}>
+                {paused ? "Paused" : goingDown ? "Down" : "Up"}
+              </Text>
+            </View>
+          )}
+
+          <AthleteFigure move={move} size={184} paused={done || paused} />
         </Animated.View>
 
-        {/* Big Inline Rep Counter */}
+        {/* Big Inline Rep Counter ("7 of 10") */}
         <View style={styles.inlineRepRow}>
           <Text style={[styles.repCountBig, { color: p.textPrimary }]}>
             {reps}
           </Text>
           <Text style={[styles.repCountOf, { color: p.textSecondary }]}>
             {" "}
-            of {targetReps} reps
+            of {targetReps}
           </Text>
         </View>
 
-        {/* Pacing Chip + Auto-count */}
-        <View style={styles.pillPairRow}>
-          <View
-            style={[
-              styles.metaChipBtn,
-              {
-                backgroundColor: p.isDark ? "rgba(122,241,199,0.12)" : "#ECFDF5",
-                borderColor: p.isDark ? "rgba(122,241,199,0.34)" : "#A7F3D0",
-              },
-            ]}
-          >
-            <Text style={[styles.metaChipText, { color: p.mint }]}>
-              {pacingLabel}
-            </Text>
-          </View>
-
-          <Pressable
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              setAutoCountOn((v) => !v);
-            }}
-            style={[
-              styles.metaChipBtn,
-              {
-                backgroundColor: autoCountOn ? p.mintSoft : p.card,
-                borderColor: autoCountOn ? p.mintBorder : p.cardBorder,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.metaChipText,
-                { color: autoCountOn ? p.mint : p.textPrimary },
-              ]}
-            >
-              {autoCountOn ? "Auto-count ON" : "Auto-count (beta)"}
-            </Text>
-          </Pressable>
-        </View>
-
-        {/* Lightbulb Form Tip */}
-        <View
+        <Text
           style={[
-            styles.hintCard,
-            { backgroundColor: p.card, borderColor: p.cardBorder },
+            styles.stepSubtitle,
+            { color: p.textSecondary, textAlign: "center" },
           ]}
         >
-          <Ionicons name="bulb-outline" size={20} color={p.mint} />
-          <Text style={[styles.hintText, { color: p.textPrimary }]}>
-            {step.hintText}
-          </Text>
-        </View>
+          {move === "pushups"
+            ? "Too hard? Put your knees down"
+            : step.hintText}
+        </Text>
       </View>
 
-      {/* Bottom CTA */}
+      {/* Bottom Controls matching screenshot: Pause / Count rep + Count myself | Skip step */}
       <View
         style={[
           styles.stepFooter,
@@ -737,25 +763,61 @@ export function RepsStepView({
             if (done) {
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
               onComplete(reps);
-            } else {
+            } else if (manualMode) {
               incrementRep.current();
+            } else {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              setPaused((v) => !v);
             }
           }}
           style={({ pressed }) => [
             styles.primaryBtn,
-            { backgroundColor: p.mintSolid, opacity: pressed ? 0.9 : 1 },
+            {
+              backgroundColor: done || manualMode ? p.mintSolid : p.card,
+              borderWidth: done || manualMode ? 0 : 1,
+              borderColor: p.cardBorder,
+              opacity: pressed ? 0.9 : 1,
+            },
           ]}
         >
-          <Text style={[styles.primaryBtnText, { color: p.mintTextOnSolid }]}>
-            {done ? "Done, next" : "Tap to count rep"}
+          <Text
+            style={[
+              styles.primaryBtnText,
+              {
+                color:
+                  done || manualMode ? p.mintTextOnSolid : p.textPrimary,
+              },
+            ]}
+          >
+            {done
+              ? "Done, next"
+              : manualMode
+                ? "Tap to count rep"
+                : paused
+                  ? "Resume"
+                  : "Pause"}
           </Text>
         </Pressable>
 
-        <Pressable onPress={onSkip} style={styles.skipLink} hitSlop={8}>
-          <Text style={[styles.skipLinkText, { color: p.textSecondary }]}>
-            Skip this step
-          </Text>
-        </Pressable>
+        <View style={styles.repsBottomLinksRow}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setManualMode((m) => !m);
+            }}
+            hitSlop={10}
+          >
+            <Text style={[styles.skipLinkText, { color: p.textSecondary }]}>
+              {manualMode ? "Auto pace" : "Count myself"}
+            </Text>
+          </Pressable>
+
+          <Pressable onPress={onSkip} hitSlop={10}>
+            <Text style={[styles.skipLinkText, { color: p.textSecondary }]}>
+              Skip step
+            </Text>
+          </Pressable>
+        </View>
       </View>
     </Animated.View>
   );
@@ -1393,5 +1455,68 @@ const styles = StyleSheet.create({
   skipLinkText: {
     fontSize: 14.5,
     fontWeight: "600",
+  },
+  phasePillsRow: {
+    flexDirection: "row",
+    gap: 10,
+    width: "100%",
+    paddingHorizontal: 6,
+  },
+  phasePillBox: {
+    flex: 1,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 10,
+    alignItems: "center",
+    gap: 2,
+  },
+  phasePillTitle: {
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  phasePillSec: {
+    fontSize: 11.5,
+    fontWeight: "600",
+  },
+  roundDotsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    marginTop: 6,
+  },
+  dotsCluster: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  roundDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  roundText: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  ringCuePill: {
+    position: "absolute",
+    top: 28,
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    zIndex: 2,
+  },
+  ringCueText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  repsBottomLinksRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
   },
 });

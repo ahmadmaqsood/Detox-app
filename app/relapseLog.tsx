@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +14,7 @@ import { Button } from '@/components/Button';
 import { Body, Caption, Heading } from '@/components/Typography';
 import { logRelapseEvent } from '@/lib/firestoreDatabase';
 import { syncFirestoreAchievements } from '@/lib/firestoreAchievements';
+import { noticeSavedLater } from '@/lib/savedLater';
 import { RELAPSE_TRIGGERS, type RelapseTriggerId } from '@/lib/relapseTriggers';
 import { useAppTheme } from '@/theme';
 import { spacing, radius } from '@/theme/spacing';
@@ -29,8 +31,11 @@ export default function RelapseLogScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     try {
       await logRelapseEvent({ triggerTag: trigger, note: note.trim() });
-      await syncFirestoreAchievements();
+      void syncFirestoreAchievements().catch(() => []);
       router.back();
+    } catch (e) {
+      if (noticeSavedLater(e)) router.back();
+      else Alert.alert("Not saved", "Something went wrong. Please try again.");
     } finally {
       setSaving(false);
     }

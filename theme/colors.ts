@@ -50,3 +50,8 @@ export const colors = {
 } as const;
 
 export type ThemeColors = (typeof colors)["dark"] | (typeof colors)["light"];
+
+/** The lime highlight. On light backgrounds bright lime can't be read, so it is darker there. */
+export function limeOn(background: string): string {
+  return background === colors.dark.background ? "#D4FE33" : "#4D7C0F";
+}

@@ -1,19 +1,25 @@
-import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { addCalendarDays, toLocalISO, todayISO } from "@/lib/dateUtils";
 import {
   getAllHabits,
   getBodyWeights,
   getDeepWorkSessions,
   getDetoxStreak,
   getDietMealsRange,
-  getEntriesCompletionSummary,
   getExerciseEntries,
   getGlobalLongestStreak,
   getGlobalStreak,
   getGoalWeightKg,
   getMetricsRange,
   getRecentDailyEntries,
-  getSpiritualChallengesDashboard,
 } from "@/lib/firestoreDatabase";
+import {
+  getAllMeals,
+  getAllWeightLogs,
+  getAllWorkouts,
+  getCurrentDailyTargets,
+  getHealthProfile,
+} from "@/lib/health/healthStorage";
+import type { MealRecord, WorkoutRecord } from "@/lib/health/types";
 import { MASTER_ACHIEVEMENTS } from "@/lib/seed/masterCatalog";
 import {
   computeSpiritualAchievementMetrics,
@@ -29,7 +35,6 @@ import type {
   ExerciseEntry,
   Habit,
   Metrics,
-  SpiritualChallengeDashboard,
 } from "@/lib/types";
 
 export interface AchievementProgressItem {
@@ -45,22 +50,21 @@ export type AchievementProgressMap = Record<string, AchievementProgressItem>;
 
 // ─── Pure Aggregation Helpers ──────────────────────────────────
 
-function countHabitDaysMatching(
-  entries: DailyProgressEntry[],
-  keywords: string[],
-): number {
-  const lower = keywords.map((k) => k.toLowerCase());
-  const matchedDates = new Set<string>();
+/**
+ * Days a habit made for exactly this was done. Whole words only: "home" in "Help at home"
+ * or "fast" in "Breakfast" must not earn a badge.
+ */
+function countHabitDaysMatching(entries: DailyProgressEntry[], name: RegExp): number {
+  const days = new Set<string>();
   for (const day of entries) {
     if (!Array.isArray(day.habits)) continue;
-    const hit = day.habits.some(
-      (h) =>
-        h.completed &&
-        lower.some((kw) => h.name.toLowerCase().includes(kw)),
-    );
-    if (hit) matchedDates.add(day.date);
+    if (day.habits.some((h) => h.completed && name.test(h.name.toLowerCase()))) days.add(day.date);
   }
-  return matchedDates.size;
+  return days.size;
+}
+
+function countDays<T>(items: T[], dateOf: (item: T) => string | null | undefined): number {
+  return new Set(items.map(dateOf).filter(Boolean)).size;
 }
 
 function countPerfectDays(entries: DailyProgressEntry[]): number {
@@ -69,14 +73,8 @@ function countPerfectDays(entries: DailyProgressEntry[]): number {
   ).length;
 }
 
-function countGoodDays(entries: DailyProgressEntry[], minPct = 50): number {
-  return entries.filter(
-    (e) => e.totalHabits > 0 && e.completionPercentage >= minPct,
-  ).length;
-}
-
 function countActiveWeeksWithWorkouts(
-  workouts: ExerciseEntry[],
+  workouts: { date: string }[],
   minPerWeek: number,
 ): number {
   const byWeek = new Map<string, Set<string>>();
@@ -88,7 +86,7 @@ function countActiveWeeksWithWorkouts(
     const day = d.getDay();
     const diff = day === 0 ? -6 : 1 - day;
     d.setDate(d.getDate() + diff);
-    const weekKey = d.toISOString().slice(0, 10);
+    const weekKey = toLocalISO(d);
     const set = byWeek.get(weekKey) ?? new Set<string>();
     set.add(w.date);
     byWeek.set(weekKey, set);
@@ -100,7 +98,7 @@ function countActiveWeeksWithWorkouts(
   return weeks;
 }
 
-function countMondayWorkouts(workouts: ExerciseEntry[]): number {
+function countMondayWorkouts(workouts: { date: string }[]): number {
   const mondays = new Set<string>();
   for (const w of workouts) {
     if (!w.date) continue;
@@ -110,31 +108,6 @@ function countMondayWorkouts(workouts: ExerciseEntry[]): number {
     }
   }
   return mondays.size;
-}
-
-function countWorkoutsMatching(
-  workouts: ExerciseEntry[],
-  keywords: string[],
-): number {
-  const lower = keywords.map((k) => k.toLowerCase());
-  return workouts.filter((w) =>
-    lower.some((kw) => (w.type ?? "").toLowerCase().includes(kw)),
-  ).length;
-}
-
-function findSpiritualStreak(
-  dashboard: SpiritualChallengeDashboard[],
-  keywords: string[],
-): number {
-  const lower = keywords.map((k) => k.toLowerCase());
-  let best = 0;
-  for (const item of dashboard) {
-    const text = `${item.slug} ${item.title} ${item.description}`.toLowerCase();
-    if (lower.some((kw) => text.includes(kw))) {
-      best = Math.max(best, item.streak ?? 0);
-    }
-  }
-  return best;
 }
 
 function countDietTagDays(meals: DietMeal[], tag: DietMealTag): number {
@@ -188,20 +161,42 @@ function countCategoryHabitDays(
   return dates.size;
 }
 
-function hasReachedGoalWeight(
-  weights: BodyWeightEntry[],
-  goalKg: number | null,
-): boolean {
-  if (goalKg == null || weights.length === 0) return false;
+/** The weight moved from the first log to the goal. Setting a goal you already have doesn't count. */
+function hasReachedGoalWeight(weights: { date: string; kg: number }[], goalKg: number | null): boolean {
+  if (!goalKg || weights.length < 2) return false;
   const sorted = [...weights].sort((a, b) => a.date.localeCompare(b.date));
   const first = sorted[0].kg;
   const latest = sorted[sorted.length - 1].kg;
-  // Reached within 0.5 kg or crossed target directionally
-  if (Math.abs(latest - goalKg) <= 0.5) return true;
-  if (first > goalKg && latest <= goalKg) return true;
-  if (first < goalKg && latest >= goalKg) return true;
-  return false;
+  if (Math.abs(first - goalKg) <= 0.5) return false;
+  return Math.abs(latest - goalKg) <= 0.5 || (first > goalKg ? latest <= goalKg : latest >= goalKg);
 }
+
+/** Workouts from Fitness, older ones, and days known only from the synced daily totals. */
+function collectWorkouts(s: AchievementStatsSnapshot): Workout[] {
+  const list: Workout[] = [
+    ...s.fitnessWorkouts.map((w) => ({ date: w.localDate, type: w.type, minutes: w.minutes })),
+    // Two-minute push-ups from Urge Mode aren't a workout
+    ...s.exercises
+      .filter((w) => w.durationMinutes >= MIN_WORKOUT_MINUTES)
+      .map((w) => ({ date: w.date, type: w.type.toLowerCase(), minutes: w.durationMinutes })),
+  ];
+  const known = new Set(list.map((w) => w.date));
+  for (const m of s.metrics) {
+    const minutes = m.workoutMinutes ?? 0;
+    if (minutes >= MIN_WORKOUT_MINUTES && !known.has(m.date)) list.push({ date: m.date, type: "", minutes });
+  }
+  return list;
+}
+
+const MIN_WORKOUT_MINUTES = 5;
+const MIN_MEAL_PROTEIN_G = 15;
+const FRUIT = /\b(fruits?|apples?|bananas?|oranges?|mango(es)?|strawberr(y|ies)|grapes?|guavas?|melons?|watermelons?|dates?|papayas?|pears?|peach(es)?|kinnow|pomegranates?)\b/;
+const VEGGIES = /\b(vegetables?|veggies?|sabz[iy]|salads?|spinach|palak|carrots?|cucumbers?|cabbage|cauliflower|gobi|peas|beans|broccoli|okra|bhindi|tomato(es)?)\b/;
+
+/** "Namaz" or "5 prayers", not "Fajr namaz". */
+const ALL_PRAYERS = /^(?!.*\b(faj[ae]?r|dhuhr|zuhr|zohar|asr|mag\w*rib|isha|jumm?u?'?ah|taraweeh|tahajjud|nafl)\b).*\b(namaz|salah|salat|prayers?)\b/;
+
+type Workout = { date: string; type: string; minutes: number };
 
 // ─── Snapshot Loader & Per-Achievement Computation ─────────────
 
@@ -209,16 +204,17 @@ export interface AchievementStatsSnapshot {
   currentStreak: number;
   longestStreak: number;
   detoxStreak: number;
-  totalLoggedDays: number;
   habits: Habit[];
   entries: DailyProgressEntry[];
   metrics: Metrics[];
   deepWorkSessions: DeepWorkSession[];
   exercises: ExerciseEntry[];
+  fitnessWorkouts: WorkoutRecord[];
+  meals: MealRecord[];
+  proteinGoalG: number;
   dietMeals: DietMeal[];
-  bodyWeights: BodyWeightEntry[];
+  bodyWeights: { date: string; kg: number }[];
   goalWeightKg: number | null;
-  spiritualDashboard: SpiritualChallengeDashboard[];
   spiritualMetrics?: SpiritualAchievementMetrics;
 }
 
@@ -230,22 +226,24 @@ export async function loadAchievementSnapshot(): Promise<AchievementStatsSnapsho
     currentStreak,
     longestStreak,
     detoxStreak,
-    summary,
     habits,
     entries,
     metrics,
     deepWorkSessions,
     exercises,
     dietMeals,
-    bodyWeights,
-    goalWeightKg,
-    spiritualDashboard,
+    oldWeights,
+    oldGoalKg,
     spiritualMetrics,
+    fitnessWorkouts,
+    meals,
+    weightLogs,
+    healthProfile,
+    dailyTargets,
   ] = await Promise.all([
     getGlobalStreak().catch(() => 0),
     getGlobalLongestStreak().catch(() => 0),
     getDetoxStreak().catch(() => 0),
-    getEntriesCompletionSummary().catch(() => ({ total: 0, done: 0, rate: 0 })),
     getAllHabits().catch(() => [] as Habit[]),
     getRecentDailyEntries(60).catch(() => [] as DailyProgressEntry[]),
     getMetricsRange(from180, today).catch(() => [] as Metrics[]),
@@ -254,26 +252,32 @@ export async function loadAchievementSnapshot(): Promise<AchievementStatsSnapsho
     getDietMealsRange(from180, today).catch(() => [] as DietMeal[]),
     getBodyWeights(from180, today).catch(() => [] as BodyWeightEntry[]),
     getGoalWeightKg().catch(() => null),
-    getSpiritualChallengesDashboard(today).catch(
-      () => [] as SpiritualChallengeDashboard[],
-    ),
     computeSpiritualAchievementMetrics(today).catch(() => undefined),
+    getAllWorkouts().catch(() => [] as WorkoutRecord[]),
+    getAllMeals().catch(() => [] as MealRecord[]),
+    getAllWeightLogs().catch(() => []),
+    getHealthProfile().catch(() => null),
+    getCurrentDailyTargets(today).catch(() => null),
   ]);
 
   return {
     currentStreak,
     longestStreak,
     detoxStreak,
-    totalLoggedDays: summary.total,
     habits,
     entries,
     metrics,
     deepWorkSessions,
     exercises,
+    fitnessWorkouts,
+    meals,
+    proteinGoalG: dailyTargets?.proteinG ?? 0,
     dietMeals,
-    bodyWeights,
-    goalWeightKg,
-    spiritualDashboard,
+    bodyWeights:
+      weightLogs.length > 0 ? weightLogs.map((w) => ({ date: w.localDate, kg: w.kg })) : oldWeights,
+    goalWeightKg: healthProfile
+      ? healthProfile.goalType === "maintain" ? null : healthProfile.goalKg
+      : oldGoalKg,
     spiritualMetrics,
   };
 }
@@ -287,281 +291,164 @@ export function evaluateAchievementProgress(
 ): AchievementProgressMap {
   const bestStreak = Math.max(s.currentStreak, s.longestStreak);
 
-  // Precomputed real metrics
-  const completedFocusSessions = s.deepWorkSessions.filter(
-    (sess) => sess.status === "completed" && sess.actualMinutes >= 20,
-  ).length;
-  const moodCheckinDays = s.metrics.filter((m) => !!m.moodRating).length;
-  const lowScreenDays = s.metrics.filter(
-    (m) => m.screenTime > 0 && m.screenTime <= 120,
+  // A badge counts what was logged in the app, or a habit made for exactly that.
+  // The general streak only counts for the badge that is about streaks (Iron Will).
+  const habitDays = (name: RegExp) => countHabitDaysMatching(s.entries, name);
+  const metricDays = (test: (m: Metrics) => boolean) => s.metrics.filter(test).length;
+  const categoryDays = (c: AchievementCategoryTag) => countCategoryHabitDays(s.entries, s.habits, c);
+  const deen = s.spiritualMetrics;
+
+  const focusSessions = s.deepWorkSessions.filter(
+    (sess) => sess.status === "completed" && sess.actualMinutes >= 25,
   ).length;
 
-  const steps5kDays = s.metrics.filter((m) => (m.steps ?? 0) >= 5000).length;
-  const steps10kDays = s.metrics.filter((m) => (m.steps ?? 0) >= 10000).length;
-  const hydrationDays = s.metrics.filter((m) => (m.waterGlasses ?? 0) >= 8).length;
-  const sleep7hDays = s.metrics.filter((m) => (m.sleepMinutes ?? 0) >= 420).length;
-  const stretchDays = s.metrics.filter(
-    (m) => (m.stretchingMinutes ?? 0) >= 5,
-  ).length;
-  const sunDays = s.metrics.filter((m) => (m.outdoorMinutes ?? 0) >= 10).length;
-  const cardioSessions =
-    countWorkoutsMatching(s.exercises, [
-      "run",
-      "cardio",
-      "cycle",
-      "bike",
-      "swim",
-      "skip",
-      "hiit",
-      "jog",
-    ]) + s.metrics.filter((m) => (m.workoutMinutes ?? 0) >= 20).length;
+  const workouts = collectWorkouts(s);
+  const workoutsOf = (type: RegExp) => workouts.filter((w) => type.test(w.type)).length;
 
-  // Diet meal aggregates
-  const mealsByDate = new Map<string, DietMeal[]>();
-  for (const meal of s.dietMeals) {
-    const arr = mealsByDate.get(meal.date) ?? [];
-    arr.push(meal);
-    mealsByDate.set(meal.date, arr);
+  const eaten = s.meals.filter((m) => m.status === "eaten");
+  const mealsByDate = new Map<string, MealRecord[]>();
+  for (const meal of eaten) {
+    mealsByDate.set(meal.localDate, [...(mealsByDate.get(meal.localDate) ?? []), meal]);
   }
-  const dietLoggedDays = mealsByDate.size;
-  let cleanDietDays = 0;
-  let noOvereatingMeals = 0;
-  for (const meals of mealsByDate.values()) {
-    if (meals.length > 0 && meals.every((m) => m.quality === "healthy")) {
-      cleanDietDays++;
-    }
-    noOvereatingMeals += meals.filter((m) => m.overeating === 0).length;
-  }
-
-  // Gym aggregates
-  const totalWorkouts = s.exercises.length;
-  const gymWeeks3x = countActiveWeeksWithWorkouts(s.exercises, 3);
-  const mondayWorkouts = countMondayWorkouts(s.exercises);
-  const prWorkouts = s.exercises.filter((w) => w.isPR === true).length;
-  const overloadWorkouts = countOverloadSessions(s.exercises);
-  const legWorkouts = countWorkoutsMatching(s.exercises, [
-    "leg",
-    "squat",
-    "lower",
-  ]);
-  const pushPullWorkouts = countWorkoutsMatching(s.exercises, [
-    "push",
-    "pull",
-    "chest",
-    "back",
-    "upper",
-    "arm",
-    "shoulder",
-  ]);
-
-  // Custom-tagged habit days per achievement category
-  const mentalCatDays = countCategoryHabitDays(s.entries, s.habits, "mental");
-  const spiritualCatDays = countCategoryHabitDays(s.entries, s.habits, "spiritual");
-  const physicalCatDays = countCategoryHabitDays(s.entries, s.habits, "physical");
-  const disciplineCatDays = countCategoryHabitDays(s.entries, s.habits, "discipline");
-  const dietCatDays = countCategoryHabitDays(s.entries, s.habits, "diet");
-
-  // Perfect & good habit days
-  const perfectDays = countPerfectDays(s.entries);
-  const goodHabitDays = Math.max(countGoodDays(s.entries, 50), s.totalLoggedDays);
+  const mealDays = (test: (meals: MealRecord[]) => boolean) =>
+    Array.from(mealsByDate.values()).filter(test).length;
+  const hasFood = (meal: MealRecord, food: RegExp) =>
+    food.test(`${meal.title} ${meal.items.map((it) => it.name).join(" ")}`.toLowerCase());
+  const proteinGoalDays = mealDays(
+    (meals) => s.proteinGoalG > 0 && meals.reduce((sum, m) => sum + m.proteinG, 0) >= s.proteinGoalG,
+  );
+  const oldCleanDays = new Set(s.dietMeals.map((m) => m.date));
+  for (const m of s.dietMeals) if (m.quality !== "healthy") oldCleanDays.delete(m.date);
 
   // Per-ID real metric resolver
   const rawCurrentById: Record<string, number> = {
     // ─── MENTAL ─────────────────────────────────────────────
-    mental_01: Math.max(
-      countHabitDaysMatching(s.entries, ["meditat", "breath", "mindful"]),
-      s.currentStreak,
-    ),
-    mental_02: countHabitDaysMatching(s.entries, ["gratitude", "journal", "thank"]),
-    mental_03: countHabitDaysMatching(s.entries, ["journal", "dump", "reflect", "write"]),
-    mental_04: completedFocusSessions,
-    mental_05: countHabitDaysMatching(s.entries, ["read", "book", "page"]),
-    mental_06: moodCheckinDays,
-    mental_07: Math.max(
-      countHabitDaysMatching(s.entries, ["affirm", "mindset", "journal"]),
-      moodCheckinDays,
-    ),
-    mental_08: Math.max(
-      lowScreenDays,
-      countHabitDaysMatching(s.entries, ["no screen", "no phone", "sunset", "sleep"]),
-    ),
-    mental_09: countHabitDaysMatching(s.entries, ["learn", "study", "course", "skill"]),
-    mental_10: Math.max(bestStreak, mentalCatDays),
+    mental_01: habitDays(/\b(meditat\w*|breath\w*|mindful\w*)\b/),
+    mental_02: habitDays(/\b(gratitude|thankful\w*|grateful)\b/),
+    mental_03: habitDays(/\b(brain dump|journal\w*|diary)\b/),
+    mental_04: focusSessions,
+    mental_05: habitDays(/^(?!.*(quran|qur'an)).*\b(read|reading|books?)\b/),
+    mental_06: Math.max(metricDays((m) => !!m.moodRating), habitDays(/\bmood\b/)),
+    mental_07: habitDays(/\b(self[- ]talk|affirm\w*|mindset|kind words?)\b/),
+    mental_08: habitDays(/\b(no|without|avoid)\b.*\b(phone|screens?|mobile)\b.*\b(after|before|bed|night|sleep)\b|\bdigital sunset\b/),
+    mental_09: habitDays(/\b(learn\w*|study|studying|course|skills?)\b/),
+    mental_10: categoryDays("mental"),
 
     // ─── SPIRITUAL ──────────────────────────────────────────
-    spiritual_01: Math.max(
-      countHabitDaysMatching(s.entries, ["fajr"]),
-      findSpiritualStreak(s.spiritualDashboard, ["fajr"]),
-      s.spiritualMetrics?.fajrDays ?? 0,
-    ),
-    spiritual_02: Math.max(
-      countHabitDaysMatching(s.entries, ["5 prayer", "salah", "namaz"]),
-      findSpiritualStreak(s.spiritualDashboard, ["salah", "prayer", "five"]) > 0
-        ? 1
-        : 0,
-      s.spiritualMetrics?.allFivePrayerDays ?? 0,
-    ),
-    spiritual_03: Math.max(
-      countHabitDaysMatching(s.entries, ["salah", "prayer", "namaz"]),
-      findSpiritualStreak(s.spiritualDashboard, ["salah", "prayer"]),
-      spiritualCatDays,
-      s.spiritualMetrics?.anyPrayerDays ?? 0,
-    ),
-    spiritual_04: Math.max(
-      countHabitDaysMatching(s.entries, ["quran", "tilawat"]),
-      findSpiritualStreak(s.spiritualDashboard, ["quran"]),
-      s.spiritualMetrics?.quranDays ?? 0,
-    ),
-    spiritual_05: Math.max(
-      countHabitDaysMatching(s.entries, ["dhikr", "zikr", "tasbih"]),
-      findSpiritualStreak(s.spiritualDashboard, ["dhikr", "zikr"]),
-      s.spiritualMetrics?.tasbihDays ?? 0,
-    ),
-    spiritual_06: Math.max(
-      countHabitDaysMatching(s.entries, ["azkar", "adhkar"]),
-      findSpiritualStreak(s.spiritualDashboard, ["azkar", "adhkar"]),
-      s.spiritualMetrics?.adhkarDays ?? 0,
-    ),
-    spiritual_07: Math.max(
-      countHabitDaysMatching(s.entries, ["jummah", "kahf", "friday"]),
-      findSpiritualStreak(s.spiritualDashboard, ["jummah", "kahf"]),
-      s.spiritualMetrics?.alKahfFridays ?? 0,
-    ),
-    spiritual_08: Math.max(
-      countHabitDaysMatching(s.entries, ["tahajjud", "qiyam"]),
-      findSpiritualStreak(s.spiritualDashboard, ["tahajjud"]),
-      s.spiritualMetrics?.tahajjudNights ?? 0,
-    ),
-    spiritual_09: Math.max(
-      countHabitDaysMatching(s.entries, ["sadaqah", "charity"]),
-      findSpiritualStreak(s.spiritualDashboard, ["sadaqah", "charity"]),
-      s.spiritualMetrics?.sadaqahDays ?? 0,
-    ),
+    spiritual_01: Math.max(habitDays(/\bfaj[ae]?r\b/), deen?.fajrOnTimeDays ?? 0),
+    spiritual_02: Math.max(habitDays(ALL_PRAYERS), deen?.allFivePrayerDays ?? 0),
+    spiritual_03: Math.max(habitDays(ALL_PRAYERS), deen?.allFivePrayerDays ?? 0),
+    spiritual_04: Math.max(habitDays(/\b(quran|qur'an|tilawat)\b/), deen?.quranDays ?? 0),
+    spiritual_05: Math.max(habitDays(/\b(dhikr|zikr|tasbih|tasbeeh)\b/), deen?.tasbihDays ?? 0),
+    spiritual_06: Math.max(habitDays(/\b(azkar|adhkar)\b/), deen?.adhkarDays ?? 0),
+    spiritual_07: Math.max(habitDays(/\b(jumm?u?'?ah|kahf)\b/), deen?.alKahfFridays ?? 0),
+    spiritual_08: Math.max(habitDays(/\b(tahajjud|qiyam)\b/), deen?.tahajjudNights ?? 0),
+    spiritual_09: Math.max(habitDays(/\b(sadaqah?|charity)\b/), deen?.sadaqahDays ?? 0),
     spiritual_10: Math.max(
-      countHabitDaysMatching(s.entries, ["fast", "roza", "sawm"]),
-      findSpiritualStreak(s.spiritualDashboard, ["fast"]),
-      s.spiritualMetrics?.fastingDays ?? 0,
+      habitDays(/\b(monday|thursday|mon|thu|sunnah|nafl)\b.*\b(fast|fasting|roza)\b/),
+      deen?.mondayThursdayFasts ?? 0,
     ),
 
     // ─── PHYSICAL ───────────────────────────────────────────
     physical_01: Math.max(
-      steps5kDays,
-      countHabitDaysMatching(s.entries, ["walk", "step"]),
+      metricDays((m) => (m.steps ?? 0) >= 5000),
+      habitDays(/\b(5,?000|5k|10,?000|10k) steps\b/),
     ),
-    physical_02: steps10kDays,
+    physical_02: metricDays((m) => (m.steps ?? 0) >= 10000),
     physical_03: Math.max(
-      hydrationDays,
-      countHabitDaysMatching(s.entries, ["water", "hydrat"]),
+      metricDays((m) => (m.waterGlasses ?? 0) >= 8),
+      habitDays(/^(?!.*(plants?|before)).*\b(water|hydrat\w*)\b/),
     ),
     physical_04: Math.max(
-      sleep7hDays,
-      countHabitDaysMatching(s.entries, ["sleep"]),
+      metricDays((m) => (m.sleepMinutes ?? 0) >= 420),
+      habitDays(/\bsleep\b.*\b[789]\+? ?h(ou)?rs?\b|\b[789]\+? ?h(ou)?rs?\b.*\bsleep\b/),
     ),
     physical_05: Math.max(
-      stretchDays,
-      countHabitDaysMatching(s.entries, ["stretch", "mobility", "yoga"]),
+      metricDays((m) => (m.stretchingMinutes ?? 0) >= 5),
+      habitDays(/\b(stretch\w*|mobility|yoga)\b/),
     ),
     physical_06: Math.max(
-      sunDays,
-      countHabitDaysMatching(s.entries, ["sun", "outdoor", "morning walk"]),
+      metricDays((m) => (m.outdoorMinutes ?? 0) >= 10),
+      habitDays(/\b(sunlight|sun|sunshine|morning walk)\b/),
     ),
     physical_07: Math.max(
-      cleanDietDays,
-      countHabitDaysMatching(s.entries, ["clean", "healthy", "no junk"]),
+      oldCleanDays.size,
+      habitDays(/\b(no|avoid|skip)\b.*\b(junk|fast food)\b|\b(eat|eating) (clean|healthy)\b|\b(healthy|clean) (food|eating|diet|meals?)\b/),
     ),
-    physical_08: cardioSessions,
-    physical_09: countHabitDaysMatching(s.entries, ["stair", "walk"]),
-    physical_10: Math.max(
-      bestStreak,
-      physicalCatDays,
-      s.metrics.filter((m) => (m.steps ?? 0) > 0 || (m.workoutMinutes ?? 0) > 0).length,
-    ),
+    physical_08: workouts.filter(
+      (w) => w.minutes >= 20 && /run|cardio|cycl|bike|swim|skip|hiit|jog/.test(w.type),
+    ).length,
+    physical_09: habitDays(/\bstairs?\b/),
+    physical_10: Math.max(categoryDays("physical"), countDays(workouts, (w) => w.date)),
 
     // ─── DISCIPLINE ─────────────────────────────────────────
-    discipline_01: Math.max(
-      countHabitDaysMatching(s.entries, ["wake", "early", "alarm", "fajr"]),
-      s.currentStreak,
+    discipline_01: habitDays(/\b(wake|waking|snooze|alarm)\b/),
+    discipline_02: habitDays(/\bmak(e|ing) (\w+ )?bed\b/),
+    discipline_03: habitDays(/\bplan\w*\b.*\b(tomorrow|next day)\b|\btop 3\b/),
+    discipline_04: habitDays(/\bcold (shower|bath)\b/),
+    discipline_05: countPerfectDays(s.entries),
+    discipline_06: focusSessions,
+    discipline_07: habitDays(/\b(no|without)\b.*\b(phone|screens?|mobile)\b.*\b(meals?|eating|food|lunch|dinner)\b|\bphone[- ]free meals?\b/),
+    discipline_08: habitDays(/\b(budget|expenses?|spending)\b/),
+    // A hard day: the habit was still done, at its easy level
+    discipline_09: countDays(
+      s.entries.filter((e) => e.habits?.some((h) => h.completed && h.completedTier === "minimum")),
+      (e) => e.date,
     ),
-    discipline_02: countHabitDaysMatching(s.entries, ["bed", "tidy", "room"]),
-    discipline_03: countHabitDaysMatching(s.entries, ["plan", "tomorrow", "top 3"]),
-    discipline_04: countHabitDaysMatching(s.entries, ["cold shower", "cold"]),
-    discipline_05: perfectDays,
-    discipline_06: completedFocusSessions,
-    discipline_07: Math.max(
-      countHabitDaysMatching(s.entries, ["phone-free", "no phone", "meal"]),
-      s.detoxStreak,
-    ),
-    discipline_08: countHabitDaysMatching(s.entries, ["budget", "expense", "money"]),
-    discipline_09: Math.max(s.detoxStreak, goodHabitDays),
-    discipline_10: Math.max(bestStreak, disciplineCatDays),
+    discipline_10: bestStreak,
 
     // ─── GYM ────────────────────────────────────────────────
-    gym_01: totalWorkouts,
-    gym_02: gymWeeks3x,
-    gym_03: Math.max(
-      countWorkoutsMatching(s.exercises, ["warm", "stretch"]),
-      totalWorkouts,
-    ),
+    gym_01: workouts.length,
+    gym_02: countActiveWeeksWithWorkouts(workouts, 3),
+    gym_03: habitDays(/\bwarm[- ]?up\b/),
     gym_04: Math.max(
-      prWorkouts,
-      countWorkoutsMatching(s.exercises, ["pr", "strength", "lift", "gym"]),
+      s.exercises.filter((w) => w.isPR === true).length,
+      habitDays(/\b(pr|personal (record|best))\b/),
     ),
-    gym_05: legWorkouts,
-    gym_06: pushPullWorkouts,
-    gym_07: Math.max(
-      countDietTagDays(s.dietMeals, "hasProtein"),
-      countHabitDaysMatching(s.entries, ["protein"]),
-      cleanDietDays,
+    gym_05: Math.max(workoutsOf(/\b(legs?|squats?|lower)\b/), habitDays(/\b(legs?|leg day)\b/)),
+    gym_06: Math.max(
+      workoutsOf(/\b(push|pull|chest|back|upper|shoulders?)\b/),
+      habitDays(/\b(push|pull) (day|session|workout)\b/),
     ),
-    gym_08: mondayWorkouts,
-    gym_09: Math.max(
-      overloadWorkouts,
-      countWorkoutsMatching(s.exercises, ["overload", "strength", "gym", "lift"]),
-    ),
-    gym_10: totalWorkouts,
+    gym_07: Math.max(proteinGoalDays, habitDays(/\bprotein\b/)),
+    gym_08: countMondayWorkouts(workouts),
+    gym_09: Math.max(countOverloadSessions(s.exercises), habitDays(/\boverload\b/)),
+    gym_10: workouts.length,
 
     // ─── DIET ───────────────────────────────────────────────
     diet_01: Math.max(
       countDietTagDays(s.dietMeals, "sugarFree"),
-      countHabitDaysMatching(s.entries, ["sugar", "no sweet", "no junk"]),
-      cleanDietDays,
-      dietCatDays,
+      habitDays(/\b(no|avoid|less|skip|without)\b.*\b(sugar|sweets?)\b|\bsugar[- ]free\b/),
     ),
     diet_02: Math.max(
       countDietTagDays(s.dietMeals, "noSoda"),
-      countHabitDaysMatching(s.entries, ["soda", "soft drink", "no junk"]),
-      cleanDietDays,
+      habitDays(/\b(no|avoid|skip|without)\b.*\b(soda|soft drinks?|cola|cold drinks?)\b/),
     ),
     diet_03: Math.max(
-      countDietTagDays(s.dietMeals, "hasProtein"),
-      countHabitDaysMatching(s.entries, ["protein"]),
-      cleanDietDays,
+      mealDays((meals) => meals.length >= 2 && meals.every((m) => m.proteinG >= MIN_MEAL_PROTEIN_G)),
+      habitDays(/\bprotein\b/),
     ),
     diet_04: Math.max(
-      countDietTagDays(s.dietMeals, "hasVeggies"),
-      countHabitDaysMatching(s.entries, ["veggie", "salad", "green"]),
-      cleanDietDays,
+      mealDays((meals) => meals.filter((m) => hasFood(m, VEGGIES)).length >= 2),
+      habitDays(/\b(veggies?|vegetables?|salads?|sabz[iy])\b/),
     ),
     diet_05: Math.max(
-      countDietTagDays(s.dietMeals, "hasFruit"),
-      countHabitDaysMatching(s.entries, ["fruit"]),
-      cleanDietDays,
+      mealDays((meals) => meals.some((m) => hasFood(m, FRUIT))),
+      habitDays(/\bfruits?\b/),
     ),
     diet_06: Math.max(
       countDietTagDays(s.dietMeals, "waterBeforeMeal"),
-      countHabitDaysMatching(s.entries, ["water"]),
-      hydrationDays,
+      habitDays(/\bwater before\b/),
     ),
     diet_07: Math.max(
       countDietTagMeals(s.dietMeals, "sunnahThirds"),
-      noOvereatingMeals,
+      habitDays(/\b(thirds?|stop before full|overeat\w*)\b/),
     ),
     diet_08: Math.max(
       countDietTagDays(s.dietMeals, "homeCooked"),
-      countHabitDaysMatching(s.entries, ["cook", "home", "no junk"]),
-      cleanDietDays,
+      habitDays(/\b(cook|cooking|home[- ]cooked|home food)\b|\bno (outside|takeaway|restaurant) food\b/),
     ),
-    diet_09: dietLoggedDays,
+    diet_09: mealDays((meals) => meals.length >= 3),
     diet_10: hasReachedGoalWeight(s.bodyWeights, s.goalWeightKg) ? 1 : 0,
   };
 

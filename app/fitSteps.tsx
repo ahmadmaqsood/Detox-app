@@ -5,6 +5,8 @@ import { useCallback, useMemo, useState } from "react";
 import {
   AccessibilityInfo,
   Alert,
+  KeyboardAvoidingView,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,6 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
 import { WalkSceneFigure } from "@/components/health/figures/WalkSceneFigure";
+import { GoalStepper } from "@/components/health/GoalStepper";
 import { ActionButton } from "@/components/health/HealthPrimitives";
 import { todayISO } from "@/lib/dateUtils";
 import {
@@ -24,12 +27,18 @@ import {
 } from "@/lib/health/calculations";
 import {
   getGoalsOrDefaults,
+  addManualSteps,
   getStepDay,
-  saveStepDay,
+  setStepsGoal,
 } from "@/lib/health/healthStorage";
 import { HEALTH_COLORS } from "@/lib/health/healthTheme";
 import type { StepDay } from "@/lib/health/types";
-import { syncPedometerSensorSteps } from "@/lib/pedometerService";
+import {
+  getStepCounting,
+  syncPedometerSensorSteps,
+  turnOnStepCounting,
+  type StepCounting,
+} from "@/lib/pedometerService";
 
 function roadPoint(u: number): [number, number] {
   return [14 + u * 276, 48 + 22 * Math.sin(u * Math.PI * 3)];
@@ -58,7 +67,7 @@ function formatHourLabel(hr: number): string {
  * - Winding S-curve road SVG w/ orange finish flag (#f0553a), white dashed centerline & animated halo marker
  * - 3 stat tiles (Distance, Calories, Walking)
  * - "When you moved" 16-bar hourly strip (6 AM–9 PM, #069166 selected / #8fd9bf active / #e3e7f0 empty)
- * - Real sensor sync + manual step add + Health Connect footnote
+ * - Phone step counter + steps added by hand + daily goal
  */
 export default function FitStepsScreen() {
   const router = useRouter();
@@ -77,15 +86,13 @@ export default function FitStepsScreen() {
     heightCm: 175,
     weightKg: 70,
   });
-  const [selectedHour, setSelectedHour] = useState(() => {
-    const h = new Date().getHours();
-    return Math.max(6, Math.min(21, h));
-  });
+  const [selectedHour, setSelectedHour] = useState(() => new Date().getHours());
   const [manualInput, setManualInput] = useState("");
-  const [syncing, setSyncing] = useState(false);
+  const [counting, setCounting] = useState<StepCounting>("off");
   const [k, setK] = useState(1);
 
   const load = useCallback(async () => {
+    setCounting(await getStepCounting());
     const [sd, g] = await Promise.all([getStepDay(day), getGoalsOrDefaults()]);
     setStepDay(sd);
     setGoals({
@@ -98,6 +105,10 @@ export default function FitStepsScreen() {
   useFocusEffect(
     useCallback(() => {
       void load();
+      // Counts on while this screen is open
+      const refresh = () => void syncPedometerSensorSteps().then(load).catch(() => {});
+      refresh();
+      const timer = setInterval(refresh, 15_000);
       let raf = 0;
       let cancelled = false;
       void AccessibilityInfo.isReduceMotionEnabled()
@@ -119,55 +130,37 @@ export default function FitStepsScreen() {
         .catch(() => setK(1));
       return () => {
         cancelled = true;
+        clearInterval(timer);
         cancelAnimationFrame(raf);
       };
     }, [load]),
   );
 
-  const handleSyncSensor = async () => {
-    setSyncing(true);
-    try {
-      const count = await syncPedometerSensorSteps(day);
-      if (count == null) {
-        Alert.alert(
-          "Sensor unavailable",
-          "Health Connect / motion permission isn't available here. You can add steps manually below.",
-        );
-        return;
-      }
-      const nextHourly = [...stepDay.hourly];
-      const hr = Math.max(6, Math.min(21, new Date().getHours()));
-      const diff = Math.max(0, count - stepDay.steps);
-      nextHourly[hr] = (nextHourly[hr] ?? 0) + diff;
-      await saveStepDay({
-        localDate: day,
-        steps: count,
-        hourly: nextHourly,
-        source: "sensor",
-        updatedAt: new Date().toISOString(),
-      });
-      await load();
-    } finally {
-      setSyncing(false);
-    }
+  const handleTurnOn = async () => {
+    if (counting === "blocked") return void Linking.openSettings();
+    setCounting(await turnOnStepCounting());
+    await load();
   };
 
-  const handleAddManual = async () => {
+  const handleAddManual = async (sign: 1 | -1) => {
     const n = parseInt(manualInput, 10);
     if (!n || n <= 0) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    const nextHourly = [...stepDay.hourly];
-    nextHourly[selectedHour] = (nextHourly[selectedHour] ?? 0) + n;
-    const updated: StepDay = {
-      localDate: day,
-      steps: stepDay.steps + n,
-      hourly: nextHourly,
-      source: "manual",
-      updatedAt: new Date().toISOString(),
-    };
-    await saveStepDay(updated);
+    const before = stepDay.steps;
+    const updated = await addManualSteps(sign * n, selectedHour, day);
     setManualInput("");
     setStepDay(updated);
+    if (sign < 0 && updated.steps === before) {
+      Alert.alert(
+        "Nothing to take back",
+        `You didn't add steps yourself at ${formatHourLabel(selectedHour)}. Tap another bar to pick its hour.`,
+      );
+    }
+  };
+
+  const changeGoal = async (direction: -1 | 1) => {
+    await setStepsGoal(goals.stepsGoal + direction * 500);
+    await load();
   };
 
   const pct =
@@ -184,8 +177,15 @@ export default function FitStepsScreen() {
   const stepsLeft = Math.max(0, goals.stepsGoal - stepDay.steps);
 
   // 16 hourly slots: 6 AM (6) through 9 PM (21)
-  const slice16 = stepDay.hourly.slice(6, 22);
-  const maxHourVal = Math.max(400, ...slice16);
+  // 6 AM to 9 PM, and longer when something was walked before or after
+  const walked = stepDay.hourly.flatMap((n, h) => (n > 0 ? [h] : []));
+  const firstHour = Math.min(6, selectedHour, ...walked);
+  const lastHour = Math.max(21, selectedHour, ...walked);
+  const bars = stepDay.hourly.slice(firstHour, lastHour + 1);
+  const maxHourVal = Math.max(400, ...bars);
+  const axisHours = [0, 1, 2, 3].map((i) =>
+    Math.round(firstHour + ((lastHour - firstHour) * i) / 3),
+  );
 
   const updatedLabel = stepDay.updatedAt
     ? new Date(stepDay.updatedAt).toLocaleTimeString([], {
@@ -195,7 +195,7 @@ export default function FitStepsScreen() {
     : "just now";
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + 8 }]}>
+    <KeyboardAvoidingView behavior="padding" style={[styles.root, { paddingTop: insets.top + 8 }]}>
       {/* Header */}
       <View style={styles.header}>
         <Pressable
@@ -214,6 +214,7 @@ export default function FitStepsScreen() {
           styles.scroll,
           { paddingBottom: Math.max(insets.bottom, 20) + 20 },
         ]}
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
         {/* Hero Card: WalkScene (2 clouds) + Count + Winding S-Curve Road */}
@@ -308,7 +309,7 @@ export default function FitStepsScreen() {
           </View>
         </View>
 
-        {/* "When you moved" 16-Bar Hourly Strip (6 AM – 9 PM) */}
+        {/* "When you moved" hour by hour */}
         <View style={styles.card}>
           <View style={styles.cardHead}>
             <Text style={styles.cardTitle}>When you moved</Text>
@@ -319,8 +320,8 @@ export default function FitStepsScreen() {
           </View>
 
           <View style={styles.barsWrap}>
-            {slice16.map((val, idx) => {
-              const hr = 6 + idx;
+            {bars.map((val, idx) => {
+              const hr = firstHour + idx;
               const isSel = hr === selectedHour;
               const h =
                 val > 0 ? Math.max(8, (val / maxHourVal) * 110 * k) : 4;
@@ -345,10 +346,11 @@ export default function FitStepsScreen() {
           </View>
 
           <View style={styles.axisRow}>
-            <Text style={styles.axisLbl}>6 AM</Text>
-            <Text style={styles.axisLbl}>11 AM</Text>
-            <Text style={styles.axisLbl}>4 PM</Text>
-            <Text style={styles.axisLbl}>9 PM</Text>
+            {axisHours.map((h) => (
+              <Text key={h} style={styles.axisLbl}>
+                {formatHourLabel(h)}
+              </Text>
+            ))}
           </View>
         </View>
 
@@ -364,28 +366,50 @@ export default function FitStepsScreen() {
               style={styles.input}
             />
             <Pressable
-              onPress={handleAddManual}
+              onPress={() => void handleAddManual(-1)}
+              style={({ pressed }) => [styles.takePill, pressed && { opacity: 0.85 }]}
+              accessibilityLabel="Take steps back"
+            >
+              <Text style={styles.takePillText}>Remove</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void handleAddManual(1)}
               style={({ pressed }) => [styles.addPill, pressed && { opacity: 0.85 }]}
             >
               <Text style={styles.addPillText}>Add</Text>
             </Pressable>
           </View>
 
-          <ActionButton
-            label={syncing ? "Syncing sensor..." : "Sync phone sensor"}
-            icon="walk-outline"
-            variant="indigo"
-            onPress={handleSyncSensor}
-            disabled={syncing}
-            style={{ height: 48, borderRadius: 24 }}
+          {(counting === "off" || counting === "blocked") && (
+            <ActionButton
+              label="Count my steps"
+              icon="walk-outline"
+              variant="indigo"
+              onPress={() => void handleTurnOn()}
+              style={{ height: 48, borderRadius: 24 }}
+            />
+          )}
+        </View>
+
+        <View style={[styles.card, { paddingVertical: 6 }]}>
+          <GoalStepper
+            label="Daily goal"
+            value={goals.stepsGoal.toLocaleString()}
+            onStep={(d) => void changeGoal(d)}
           />
         </View>
 
         <Text style={styles.footnote}>
-          Counted by your phone through Health Connect. Last update {updatedLabel}.
+          {counting === "on"
+            ? `Counted by your phone, also while the app is closed. Last update ${updatedLabel}.`
+            : counting === "unavailable"
+              ? "This phone can't count steps for the app. Add them yourself above."
+              : counting === "blocked"
+                ? "Step counting is off. Allow physical activity in your phone settings."
+                : "Turn on step counting, or add steps yourself."}
         </Text>
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -535,6 +559,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  takePill: {
+    height: 48,
+    paddingHorizontal: 14,
+    borderRadius: 24,
+    backgroundColor: "#f1f2f7",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  takePillText: { fontSize: 14.5, fontWeight: "700", color: "#3c4257" },
   addPillText: {
     fontSize: 15,
     fontWeight: "800",

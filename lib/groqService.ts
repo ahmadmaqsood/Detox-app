@@ -1,7 +1,7 @@
+import { isAiConfigured, postChatCompletion } from "./aiClient";
 import type { UserContext } from "./contextBuilder";
 import type { CoachExchange } from "./types";
 
-const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 const DEFAULT_PRIMARY_MODEL = "openai/gpt-oss-20b";
 const DEFAULT_FALLBACK_MODEL = "openai/gpt-oss-120b";
 const DEFAULT_HEALTH_REPORT_MODEL = "qwen/qwen3.8-27b";
@@ -18,10 +18,6 @@ interface GroqChatMessage {
 export interface GroqCompletionResult {
   reply: string;
   model: string;
-}
-
-function getApiKey(): string {
-  return (process.env.EXPO_PUBLIC_GROQ_API_KEY ?? "").trim();
 }
 
 function getPrimaryModel(): string {
@@ -41,7 +37,7 @@ function getHealthReportModel(): string {
 }
 
 export function isGroqConfigured(): boolean {
-  return getApiKey().length > 0;
+  return isAiConfigured();
 }
 
 /**
@@ -53,11 +49,22 @@ export function formatUserContextForPrompt(ctx: UserContext): string {
   const lines: string[] = [];
 
   lines.push(
-    `Profile: level=${ctx.level}, mode=${ctx.currentMode}, timeOfDay=${ctx.timeOfDay}, detoxMode=${ctx.detoxEnabled ? `ON(${ctx.detoxStreak}d)` : "OFF"}, hardMode=${ctx.hardModeEnabled ? `ON(${ctx.hardModeStreak}d)` : "OFF"}`,
+    `Profile: level=${ctx.level}, mode=${ctx.currentMode}, timeOfDay=${ctx.timeOfDay}, detoxMode=${ctx.detoxEnabled ? "ON" : "OFF"}, hardMode=${ctx.hardModeEnabled ? "ON" : "OFF"}`,
   );
 
-  lines.push(
-    `Streaks & Risk: globalStreak=${ctx.streak}d (best=${ctx.longestStreak}d), relapseTrend=${ctx.relapseTrend}, risk=${ctx.riskLevel}(${ctx.riskScore}/100), screenTime=${ctx.screenTime}m (warn=${ctx.screenTimeSoftWarnAt}m, hard=${ctx.screenTimeAutoMessageAt}m)`,
+  const hidden = [
+    !ctx.access.habits && "habits and streaks",
+    !ctx.access.urges && "urges and triggers",
+    !ctx.access.meals && "meals and weight",
+  ].filter(Boolean);
+  if (hidden.length > 0) {
+    lines.push(
+      `Not shared by the user (never guess or comment on these): ${hidden.join(", ")}`,
+    );
+  }
+
+  if (ctx.access.habits) lines.push(
+    `Streaks & Risk: globalStreak=${ctx.streak}d (best=${ctx.longestStreak}d), detoxStreak=${ctx.detoxStreak}d, ${ctx.access.urges ? `relapseTrend=${ctx.relapseTrend}, ` : ""}risk=${ctx.riskLevel}(${ctx.riskScore}/100), screenTime=${ctx.screenTime}m (warn=${ctx.screenTimeSoftWarnAt}m, hard=${ctx.screenTimeAutoMessageAt}m)`,
   );
 
   const extras: string[] = [];
@@ -80,13 +87,19 @@ export function formatUserContextForPrompt(ctx: UserContext): string {
     lines.push(`Today Metrics: ${extras.join(", ")}`);
   }
 
-  lines.push(
+  if (ctx.access.prayers) {
+    lines.push(
+      `Prayers today: ${ctx.prayersDoneToday}/5 prayed${ctx.fastingToday ? ", fasting today" : ""}`,
+    );
+  }
+
+  if (ctx.access.habits) lines.push(
     `Today Habits (${ctx.completedHabits.length}/${ctx.totalHabits}, ${ctx.completionRate}%):`,
   );
-  lines.push(
+  if (ctx.access.habits) lines.push(
     `  Done: ${ctx.completedHabits.length > 0 ? ctx.completedHabits.join(", ") : "None yet"}`,
   );
-  lines.push(
+  if (ctx.access.habits) lines.push(
     `  Missed/Remaining: ${ctx.missedHabits.length > 0 ? ctx.missedHabits.join(", ") : "All done!"}`,
   );
 
@@ -256,11 +269,6 @@ async function callGroqModel(
   messages: GroqChatMessage[],
   externalSignal?: AbortSignal,
 ): Promise<GroqCompletionResult> {
-  const apiKey = getApiKey();
-  if (!apiKey) {
-    throw new Error("GROQ_API_KEY_MISSING");
-  }
-
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -274,22 +282,17 @@ async function callGroqModel(
   }
 
   try {
-    const res = await fetch(GROQ_API_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
+    const res = await postChatCompletion(
+      {
         model,
         messages,
         temperature: 0.55,
         max_tokens: 700,
         top_p: 0.9,
         reasoning_effort: model.toLowerCase().includes("qwen") ? "none" : "low",
-      }),
-      signal: controller.signal,
-    });
+      },
+      controller.signal,
+    );
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");

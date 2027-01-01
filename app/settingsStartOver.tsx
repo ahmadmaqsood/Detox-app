@@ -80,8 +80,13 @@ export default function SettingsStartOverScreen() {
           ? "Your current streaks have been reset while your history and badges stay intact."
           : scope === "history"
             ? "Your daily logs have been cleared while your habits and account stay intact."
-            : "Your local progress has been reset for a clean first day. Your account stays active.",
+            : "Your progress has been erased for a clean first day. Your account stays active.",
         [{ text: "Done", onPress: () => router.back() }],
+      );
+    } catch {
+      Alert.alert(
+        "Couldn't finish",
+        "Starting over needs an internet connection. Some items may already be cleared. Check your connection and try again.",
       );
     } finally {
       setRunning(false);

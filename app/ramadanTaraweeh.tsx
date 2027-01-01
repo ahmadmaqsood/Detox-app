@@ -119,24 +119,23 @@ export default function RamadanTaraweehScreen() {
         ? Haptics.ImpactFeedbackStyle.Heavy
         : Haptics.ImpactFeedbackStyle.Medium,
     ).catch(() => {});
-    const updated = await setRamadanTaraweeh(rakat + 2, today);
+    const updated = await setRamadanTaraweeh((prayed) => prayed + 2, today);
     setRamadan(updated);
   };
 
   const handleUndoTwo = async () => {
     if (rakat <= 0) return;
     Haptics.selectionAsync().catch(() => {});
-    const updated = await setRamadanTaraweeh(Math.max(0, rakat - 2), today);
+    const updated = await setRamadanTaraweeh((prayed) => prayed - 2, today);
     setRamadan(updated);
   };
 
   const handleToggleJuzSlot = async (idx: number) => {
-    const wasDone = Boolean(juzSlots[idx]);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     const updated = await toggleRamadanJuzSlot(idx, today);
     setRamadan(updated);
     // Sync 4 pages with main Quran state cleanly
-    const nextQ = await logQuranPages(wasDone ? -4 : 4, today);
+    const nextQ = await logQuranPages(updated.juzSlotsByDate[today]?.[idx] ? 4 : -4, today);
     setQuran(nextQ);
   };
 

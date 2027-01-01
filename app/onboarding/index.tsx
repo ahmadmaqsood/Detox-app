@@ -35,7 +35,7 @@ import {
 } from "@/components/onboarding/OnboardingScenes";
 import { saveOnboardingPlanAndFinish } from "@/lib/onboarding/onboardingStorage";
 import { buildFirstDayPlan } from "@/lib/onboarding/planBuilder";
-import type { OnboardingAnswers } from "@/lib/onboarding/types";
+import type { OnboardingAnswers, OnboardingDraft } from "@/lib/onboarding/types";
 import { SPIRITUAL_COLORS } from "@/lib/spiritual/spiritualTheme";
 import { useAuth } from "@/store/AuthContext";
 import { useMode } from "@/store/ModeContext";
@@ -116,16 +116,24 @@ const STORY_META: Record<
 const MINT = "#7CF2C8";
 const MINT_INK = "#06261B";
 
-const INITIAL_ANSWERS: OnboardingAnswers = {
-  goals: ["less_phone", "sleep_on_time"],
-  dailyRole: "student",
-  headClearers: ["gym", "sport"],
-  favoriteSport: "cricket",
-  hardTime: "after_midnight",
-  primaryPlace: "hostel",
+/** Nothing is ticked for the user, except Muslim mode, whose switch is visible on the last question. */
+const INITIAL_ANSWERS: OnboardingDraft = {
+  goals: [],
+  dailyRole: null,
+  headClearers: [],
+  favoriteSport: null,
+  hardTime: null,
+  primaryPlace: null,
   muslimMode: true,
   completedAt: "",
 };
+
+/** Next is disabled until each question is answered, so the last screen always has everything. */
+function completeAnswers(draft: OnboardingDraft): OnboardingAnswers | null {
+  const { dailyRole, hardTime, primaryPlace } = draft;
+  if (!dailyRole || !hardTime || !primaryPlace) return null;
+  return { ...draft, dailyRole, hardTime, primaryPlace };
+}
 
 export default function OnboardingScreen() {
   const router = useRouter();
@@ -134,12 +142,16 @@ export default function OnboardingScreen() {
   const { setMode } = useMode();
 
   const [step, setStep] = useState<StepId>("welcome");
-  const [answers, setAnswers] = useState<OnboardingAnswers>(INITIAL_ANSWERS);
+  const [answers, setAnswers] = useState<OnboardingDraft>(INITIAL_ANSWERS);
   const [saving, setSaving] = useState(false);
 
-  const builtPlan = useMemo(() => buildFirstDayPlan(answers), [answers]);
+  const finalAnswers = useMemo(() => completeAnswers(answers), [answers]);
+  const builtPlan = useMemo(
+    () => (finalAnswers ? buildFirstDayPlan(finalAnswers) : null),
+    [finalAnswers],
+  );
 
-  const patchAnswers = (patch: Partial<OnboardingAnswers>) => {
+  const patchAnswers = (patch: Partial<OnboardingDraft>) => {
     setAnswers((prev) => ({ ...prev, ...patch }));
   };
 
@@ -148,11 +160,11 @@ export default function OnboardingScreen() {
   };
 
   const handleSavePlan = async () => {
-    if (saving) return;
+    if (saving || !finalAnswers) return;
     setSaving(true);
     try {
       const finalized: OnboardingAnswers = {
-        ...answers,
+        ...finalAnswers,
         completedAt: new Date().toISOString(),
       };
       await saveOnboardingPlanAndFinish(finalized, setMode);
@@ -371,6 +383,7 @@ export default function OnboardingScreen() {
   }
 
   // ── 12. First Day Ready ──
+  if (!builtPlan) return null;
   return (
     <>
       <StatusBar barStyle="light-content" />

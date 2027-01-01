@@ -33,14 +33,17 @@ import {
   getPrayerHeroTheme,
   PrayerTimeSceneBg,
 } from "@/components/spiritual/figures/PrayerTimeSceneHero";
+import { useLiveSync } from "@/lib/liveSync";
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
+import { scheduleFor } from "@/lib/spiritual/deenDayRules";
+import { followMyLocation } from "@/lib/spiritual/deenLocation";
 import {
-  computePrayerSchedule,
   computeRamadanTiming,
   formatReadableDate,
   formatTime12h,
   getActivePrayerWindow,
   gregorianToHijri,
+  prayerDayIso,
 } from "@/lib/spiritual/prayerMath";
 import {
   computeAdhkarSummary,
@@ -55,7 +58,9 @@ import {
   PRAYER_MAP,
   PRAYERS_META,
 } from "@/lib/spiritual/spiritualCatalog";
+import { rebuildSpiritualNotifications } from "@/lib/spiritual/spiritualNotifications";
 import {
+  getDailyPrayerRecord,
   hydrateSpiritualFromCloudIfEmpty,
   loadSpiritualBundle,
   removePrayerLogEntry,
@@ -85,7 +90,14 @@ export default function DeenHomeScreen() {
     const data = await loadSpiritualBundle(today);
     setBundle(data);
     setNow(new Date());
+    // Prayer times follow the phone when "Use my location" is on
+    if (await followMyLocation()) {
+      setBundle(await loadSpiritualBundle(today));
+      void rebuildSpiritualNotifications();
+    }
   }, [today]);
+
+  useLiveSync("deen", load);
 
   useFocusEffect(
     useCallback(() => {
@@ -108,28 +120,28 @@ export default function DeenHomeScreen() {
   const schedule = useMemo(() => {
     if (!bundle) return null;
     const s = bundle.settings;
-    return computePrayerSchedule({
-      isoDate: today,
-      lat: s.lat,
-      lng: s.lng,
-      timezoneOffsetHours: s.timezoneOffsetHours,
-      methodId: s.calculationMethod,
-      asrJuristic: s.asrJuristic,
-    });
+    return scheduleFor(s, today);
   }, [bundle, today]);
 
   const tomorrowSchedule = useMemo(() => {
     if (!bundle) return null;
     const s = bundle.settings;
-    return computePrayerSchedule({
-      isoDate: addCalendarDays(today, 1),
-      lat: s.lat,
-      lng: s.lng,
-      timezoneOffsetHours: s.timezoneOffsetHours,
-      methodId: s.calculationMethod,
-      asrJuristic: s.asrJuristic,
-    });
+    return scheduleFor(s, addCalendarDays(today, 1));
   }, [bundle, today]);
+
+  // Between midnight and Fajr the open prayers are still yesterday's, so Isha is logged there
+  const prayerDay = schedule ? prayerDayIso(schedule, now) : today;
+  const loadedPrayerDay = bundle?.todayPrayers.date;
+  useEffect(() => {
+    if (!loadedPrayerDay || loadedPrayerDay === prayerDay) return;
+    let active = true;
+    void getDailyPrayerRecord(prayerDay).then((todayPrayers) => {
+      if (active) setBundle((prev) => (prev ? { ...prev, todayPrayers } : prev));
+    });
+    return () => {
+      active = false;
+    };
+  }, [prayerDay, loadedPrayerDay]);
 
   const activeWindow = useMemo(() => {
     if (!schedule || !tomorrowSchedule) return null;
@@ -158,7 +170,7 @@ export default function DeenHomeScreen() {
 
   const dailyAyah = useMemo(() => getDailyAyahForDate(today), [today]);
 
-  if (!bundle || !schedule || !activeWindow) {
+  if (!bundle || !schedule || !activeWindow || loadedPrayerDay !== prayerDay) {
     return <SpiritualLoadingView label="Preparing today's prayer times..." />;
   }
 
@@ -194,11 +206,11 @@ export default function DeenHomeScreen() {
 
     let updatedRecord;
     if (alreadyDone) {
-      updatedRecord = await removePrayerLogEntry(today, prayer);
+      updatedRecord = await removePrayerLogEntry(prayerDay, prayer);
     } else {
       const meta = PRAYER_MAP[prayer];
       const isQasr = bundle.settings.travelModeEnabled && meta.canShorten;
-      updatedRecord = await savePrayerLogEntry(today, {
+      updatedRecord = await savePrayerLogEntry(prayerDay, {
         prayer,
         status: "on_time",
         sunnahBefore: false,
@@ -209,6 +221,7 @@ export default function DeenHomeScreen() {
       });
     }
     setBundle((prev) => (prev ? { ...prev, todayPrayers: updatedRecord } : prev));
+    void rebuildSpiritualNotifications();
   };
 
   // Worship 2x2 metrics (real user data, zero fake defaults)
@@ -234,10 +247,7 @@ export default function DeenHomeScreen() {
   const tasbihView = computeTasbihView(bundle.tasbih);
   const makeupSummary = computeMakeupFastsSummary(bundle.fasting);
 
-  const inRamadan =
-    bundle.settings.ramadanModeEnabled ||
-    bundle.ramadan.moonConfirmed ||
-    ramadanTiming.isCurrentlyRamadan;
+  const inRamadan = ramadanTiming.isCurrentlyRamadan && !bundle.ramadan.finished;
 
   const currentIdx = PRAYERS_META.findIndex((p) => p.key === currentPrayerKey);
 
@@ -306,7 +316,7 @@ export default function DeenHomeScreen() {
               color={SPIRITUAL_COLORS.goldText}
             />
             <Text style={styles.excusedBannerText}>
-              Excused days active — prayers & fasts are paused while your streaks stay safe.
+              Excused days are on. Reminders are paused and Namaz is out of your habit score.
             </Text>
           </Pressable>
         ) : null}
@@ -347,11 +357,11 @@ export default function DeenHomeScreen() {
         <Animated.View entering={FadeInDown.delay(50).duration(300)}>
           <SpiritualCard style={styles.prayersCard}>
             <View style={styles.prayersHeader}>
-              <Text style={styles.prayersTitle}>Today's prayers</Text>
+              <Text style={styles.prayersTitle}>{prayerDay === today ? "Today's prayers" : "Last night's prayers"}</Text>
               <Pressable
                 onPress={() => {
                   Haptics.selectionAsync().catch(() => { });
-                  router.push(`/deenPrayerLog?prayer=${currentPrayerKey}` as any);
+                  router.push("/deenToday" as any);
                 }}
                 hitSlop={8}
                 style={styles.detailsLink}
@@ -370,7 +380,8 @@ export default function DeenHomeScreen() {
                 const done = isPrayerDone(bundle.todayPrayers, meta.key);
                 const missed = bundle.todayPrayers.prayers[meta.key]?.status === "missed";
                 const prayerTime = schedule.times[meta.key];
-                const isFuture = prayerTime.getTime() > now.getTime() && !done;
+                const isFuture =
+                  prayerDay === today && prayerTime.getTime() > now.getTime() && !done;
                 const isCurrent = meta.key === currentPrayerKey && !isFuture;
 
                 return (
@@ -590,7 +601,7 @@ export default function DeenHomeScreen() {
               <Text style={styles.ramadanTitle}>
                 {inRamadan
                   ? `Ramadan, day ${Math.max(1, ramadanTiming.currentRamadanDay)}`
-                  : `${ramadanTiming.daysUntilRamadan} days to Ramadan`}
+                  : `${ramadanTiming.daysUntilRamadan} day${ramadanTiming.daysUntilRamadan === 1 ? "" : "s"} to Ramadan`}
               </Text>
               <Text style={styles.ramadanSub}>
                 {inRamadan

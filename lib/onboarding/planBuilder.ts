@@ -8,8 +8,8 @@ import type {
   DailyRoleId,
   HardTimeId,
   OnboardingAnswers,
-  StarterHabitPlan,
 } from "./types";
+import { starterHabitsForPlace } from "./starterHabits";
 
 export const ROLE_DISPLAY: Record<
   DailyRoleId,
@@ -83,110 +83,6 @@ export function buildFirstDayPlan(answers: OnboardingAnswers): BuiltFirstDayPlan
   const hardMeta =
     HARD_TIME_CONFIG[answers.hardTime] ?? HARD_TIME_CONFIG.after_midnight;
 
-  const habits: StarterHabitPlan[] = [];
-
-  // Slot 1: Phone / Sleep / Clean mind habit based on Q1
-  if (
-    answers.goals.includes("sleep_on_time") ||
-    answers.goals.includes("less_phone")
-  ) {
-    habits.push({
-      name: "No phone after 10 PM",
-      subtitle: "We remind you at 9:50 PM",
-      icon: "phone-portrait-outline",
-      lifeArea: "mental",
-      targetPerDay: 1,
-      timeSlot: "night",
-    });
-  } else if (answers.goals.includes("quit_explicit")) {
-    habits.push({
-      name: "No explicit content",
-      subtitle: "Protected by Urge Mode",
-      icon: "shield-checkmark-outline",
-      lifeArea: "mental",
-      targetPerDay: 1,
-      timeSlot: "anytime",
-    });
-  } else {
-    habits.push({
-      name: "Sleep on time",
-      subtitle: "Wind down by 10:30 PM",
-      icon: "bed-outline",
-      lifeArea: "mental",
-      targetPerDay: 1,
-      timeSlot: "night",
-    });
-  }
-
-  // Slot 2: Spiritual (if Muslim mode ON or prayer goal) OR Eat better
-  if (answers.muslimMode || answers.goals.includes("never_miss_prayer")) {
-    habits.push({
-      name: "Namaz",
-      subtitle: "Five a day, with adhan",
-      icon: "moon-outline",
-      lifeArea: "spiritual",
-      targetPerDay: 5,
-      timeSlot: "anytime",
-    });
-  } else if (answers.goals.includes("eat_better")) {
-    habits.push({
-      name: "Eat balanced meals",
-      subtitle: "Track calories & protein in Diet",
-      icon: "restaurant-outline",
-      lifeArea: "food",
-      targetPerDay: 1,
-      timeSlot: "anytime",
-    });
-  } else {
-    habits.push({
-      name: "No explicit content",
-      subtitle: "One clean day at a time",
-      icon: "shield-checkmark-outline",
-      lifeArea: "mental",
-      targetPerDay: 1,
-      timeSlot: "anytime",
-    });
-  }
-
-  // Slot 3: Physical / Movement habit based on Q3 head clearers & Q1
-  if (answers.headClearers.includes("gym")) {
-    habits.push({
-      name: "Gym",
-      subtitle: "45 minutes, any time",
-      icon: "barbell-outline",
-      lifeArea: "physical",
-      targetPerDay: 1,
-      timeSlot: "evening",
-    });
-  } else if (answers.headClearers.includes("walk_or_run")) {
-    habits.push({
-      name: "Walk",
-      subtitle: "20 minutes outdoors",
-      icon: "footsteps-outline",
-      lifeArea: "walk",
-      targetPerDay: 1,
-      timeSlot: "evening",
-    });
-  } else if (answers.goals.includes("eat_better")) {
-    habits.push({
-      name: "Clean nutrition",
-      subtitle: "Log your meals in Diet",
-      icon: "restaurant-outline",
-      lifeArea: "food",
-      targetPerDay: 1,
-      timeSlot: "anytime",
-    });
-  } else {
-    habits.push({
-      name: "Move every day",
-      subtitle: "20 minutes walk or workout",
-      icon: "barbell-outline",
-      lifeArea: "physical",
-      targetPerDay: 1,
-      timeSlot: "anytime",
-    });
-  }
-
   // Dynamic first urge step from Q3 head clearers
   let urgeStarterLabel = "Starts with pushups";
   if (answers.headClearers.includes("gym") || answers.headClearers.includes("sport")) {
@@ -203,7 +99,7 @@ export function buildFirstDayPlan(answers: OnboardingAnswers): BuiltFirstDayPlan
 
   return {
     roleLabel: roleMeta.planNoun,
-    habits: habits.slice(0, 3),
+    habits: starterHabitsForPlace(answers, answers.primaryPlace),
     quietReminderHour: hardMeta.hour,
     quietReminderMinute: hardMeta.minute,
     quietReminderLabel: hardMeta.formatted,

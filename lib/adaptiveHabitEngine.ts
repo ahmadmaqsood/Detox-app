@@ -1,3 +1,4 @@
+import { toLocalISO } from "@/lib/dateUtils";
 import type {
   DailyHabitEntry,
   DailyProgressEntry,
@@ -276,8 +277,9 @@ export function evaluateRoutineExperiment(
   entries: DailyProgressEntry[],
 ): ExperimentEvaluation {
   const start = new Date(experiment.startDate + "T00:00:00");
-  const now = new Date();
-  const daysElapsed = Math.max(1, Math.min(experiment.durationDays, Math.round((now.getTime() - start.getTime()) / 86_400_000)));
+  const today = toLocalISO(new Date());
+  const { dayNumber } = getTodayExperimentVariant(experiment);
+  const daysElapsed = Math.min(experiment.durationDays, dayNumber);
 
   // Count completions in date window
   let completedA = 0;
@@ -288,9 +290,11 @@ export function evaluateRoutineExperiment(
   for (let i = 0; i < daysElapsed; i++) {
     const d = new Date(start);
     d.setDate(d.getDate() + i);
-    const iso = d.toISOString().slice(0, 10);
+    const iso = toLocalISO(d);
     const dayEntry = entries.find((e) => e.date === iso);
     const habitHit = dayEntry?.habits?.find((h) => h.id === experiment.habitId);
+    // Today isn't over yet, so not done so far isn't a miss
+    if (iso === today && !habitHit?.completed) continue;
 
     // Alternate days between A and B
     if (i % 2 === 0) {
@@ -309,7 +313,7 @@ export function evaluateRoutineExperiment(
   if (rateA > rateB) leadVariant = "A";
   else if (rateB > rateA) leadVariant = "B";
 
-  const readyToConclude = daysElapsed >= experiment.durationDays;
+  const readyToConclude = dayNumber > experiment.durationDays;
   let recommendation = `Experiment in progress (${daysElapsed}/${experiment.durationDays} days).`;
   if (readyToConclude) {
     if (leadVariant === "A") {

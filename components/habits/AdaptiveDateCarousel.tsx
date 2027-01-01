@@ -1,3 +1,4 @@
+import { toLocalISO } from "@/lib/dateUtils";
 import { Caption } from "@/components/Typography";
 import { useAppTheme } from "@/theme";
 import { radius, spacing } from "@/theme/spacing";
@@ -21,7 +22,7 @@ interface AdaptiveDateCarouselProps {
 export function AdaptiveDateCarousel({
   selectedDate,
   onSelectDate,
-  todayDate = new Date().toISOString().slice(0, 10),
+  todayDate = toLocalISO(new Date()),
 }: AdaptiveDateCarouselProps) {
   const t = useAppTheme();
 

@@ -1,3 +1,4 @@
+import { toLocalISO } from "@/lib/dateUtils";
 import type {
   ActivityLevel,
   BiologicalSex,
@@ -5,6 +6,7 @@ import type {
   MealItemRecord,
   MealSlotItem,
   WeightGoalType,
+  SleepLog,
   WeightLog,
   WeightPace,
   WorkoutType,
@@ -267,6 +269,21 @@ export function calculateSleepDurationMin(sleptAtIso: string, wokeAtIso: string)
   return diffMin;
 }
 
+/** Minutes slept per night for the last days, oldest first; 0 where nothing was logged. */
+export function sleepByNight(
+  logs: SleepLog[],
+  days = 7,
+  until = new Date(),
+): Array<{ date: string; min: number }> {
+  return Array.from({ length: days }, (_, i) => {
+    const date = toLocalISO(
+      new Date(until.getFullYear(), until.getMonth(), until.getDate() - (days - 1 - i), 12),
+    );
+    const min = logs.filter((s) => s.wakeDate === date).reduce((n, s) => n + s.durationMin, 0);
+    return { date, min };
+  });
+}
+
 export function formatDurationHM(totalMin: number): string {
   const m = Math.max(0, Math.round(totalMin));
   const h = Math.floor(m / 60);
@@ -343,7 +360,7 @@ export function calculateWeightForecast(
   const forecastDate = new Date(refDate.getTime() + daysToGoal * 86_400_000);
   return {
     weeklyPaceKg,
-    forecastDateIso: forecastDate.toISOString().slice(0, 10),
+    forecastDateIso: toLocalISO(forecastDate),
     daysToGoal,
     totalChangeKg,
     hasEnoughData: true,

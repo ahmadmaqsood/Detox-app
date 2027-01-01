@@ -108,6 +108,7 @@ export function computeKhatamEstimate(
   currentPage: number;
   pagesLeft: number;
   pct: number;
+  finishIso: string;
   estimatedFinishLabel: string;
   dailyGoal: number;
 } {
@@ -122,6 +123,7 @@ export function computeKhatamEstimate(
     currentPage,
     pagesLeft,
     pct,
+    finishIso,
     estimatedFinishLabel: pagesLeft === 0 ? "Complete" : formatDayMonth(finishIso),
     dailyGoal,
   };
@@ -261,6 +263,7 @@ export function computeRamadanPlanProgress(
 export function computeRamadanSummaryStats(
   ramadan: RamadanState,
   quran: QuranState,
+  startIso: string,
 ): {
   fastsKept: number;
   taraweehNights: number;
@@ -268,11 +271,12 @@ export function computeRamadanSummaryStats(
 } {
   const fastStats = computeRamadanFastStats(ramadan.fastDays);
   const taraweehNights = Object.values(ramadan.taraweehByDate).filter((r) => r >= 2).length;
-  const juzCompletedDays = Object.values(ramadan.juzSlotsByDate).filter(
-    (slots) => Array.isArray(slots) && slots.filter(Boolean).length >= 5,
-  ).length;
-  const quranCompletions =
-    juzCompletedDays >= 30 || quran.currentPage >= 604 ? 1 : 0;
+  const endIso = addCalendarDays(startIso, 30);
+  const pagesInRamadan = Object.entries(quran.pagesByDate)
+    .filter(([day]) => day >= startIso && day < endIso)
+    .reduce((sum, [, pages]) => sum + pages, 0);
+  // Thirty days of 20 pages is a full Quran, though the mushaf has 604
+  const quranCompletions = Math.floor(pagesInRamadan / 600);
 
   return {
     fastsKept: fastStats.kept,

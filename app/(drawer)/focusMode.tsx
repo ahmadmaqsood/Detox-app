@@ -24,7 +24,7 @@ import { Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { Body, Caption, Heading } from "@/components/Typography";
-import { todayISO } from "@/lib/dateUtils";
+import { addCalendarDays, todayISO } from "@/lib/dateUtils";
 import {
   ABANDON_REASONS,
   CATEGORY_INFO,
@@ -59,12 +59,6 @@ import type {
 } from "@/lib/types";
 
 type ViewTab = "plan" | "timer" | "report";
-
-function addDays(iso: string, delta: number): string {
-  const d = new Date(iso + "T12:00:00");
-  d.setDate(d.getDate() + delta);
-  return d.toISOString().slice(0, 10);
-}
 
 function getDayLetter(iso: string): string {
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -375,7 +369,7 @@ export default function DeepWorkFocusScreen() {
   const calendarDates = useMemo(() => {
     const dates: { iso: string; dayLetter: string; dayNum: number; isToday: boolean }[] = [];
     for (let i = -3; i <= 3; i++) {
-      const d = addDays(today, i);
+      const d = addCalendarDays(today, i);
       const parts = d.split("-");
       dates.push({
         iso: d,

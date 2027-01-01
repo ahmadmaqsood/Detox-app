@@ -2,9 +2,10 @@ import { Ionicons } from "@expo/vector-icons";
 import { type DrawerNavigationProp } from "@react-navigation/drawer";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  AppState,
   Platform,
   Pressable,
   ScrollView,
@@ -17,19 +18,27 @@ import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
+import { DetoxActiveView } from "@/components/detox/DetoxActiveView";
+import { DetoxFinishedView } from "@/components/detox/DetoxFinishedView";
+import { StartDetoxModal } from "@/components/detox/StartDetoxModal";
+import { StopDetoxModal } from "@/components/detox/StopDetoxModal";
 import { HabitsLoadingSkeleton } from "@/components/HabitSkeleton";
+import { HabitIconView } from "@/components/HabitIconView";
 import { PlatformSymbol } from "@/components/PlatformSymbol";
 import { todayISO } from "@/lib/dateUtils";
-import { getCurrentFirebaseUser } from "@/lib/firebase";
+import { autoTickHabits, onHabitsAutoTicked } from "@/lib/habitAutoTick";
+import { useAuth } from "@/store/AuthContext";
 import { syncFirestoreAchievements } from "@/lib/firestoreAchievements";
 import {
   getChallenges,
   getModeStreak,
   getTodayHabits,
+  setHabitSteps,
   syncAutoChallengeProgress,
-  toggleHabit
 } from "@/lib/firestoreDatabase";
+import { noticeSavedLater } from "@/lib/savedLater";
 import type { Challenge, Habit, HabitDifficultyTier, Mode } from "@/lib/types";
+import { parseHabitIcon } from "@/lib/types";
 import { useScrollToTopOnTabFocus } from "@/lib/useScrollToTopOnTabFocus";
 import { useDetox } from "@/store/DetoxContext";
 import { useFocusLock } from "@/store/FocusContext";
@@ -39,7 +48,14 @@ import { styles } from "@/styles/today.styles";
 import { useAppTheme } from "@/theme";
 import { spacing } from "@/theme/spacing";
 
-type HabitRow = Habit & { completed: number; completedTier?: HabitDifficultyTier };
+type HabitRow = Habit & {
+  completed: number;
+  completedTier?: HabitDifficultyTier;
+  steps?: number;
+  excused?: boolean;
+};
+
+const targetOf = (habit: Habit) => Math.max(1, habit.targetPerDay ?? 1);
 
 const STANDARD_MODES: { label: string; value: Mode }[] = [
   { label: "Home", value: "home" },
@@ -161,39 +177,96 @@ function getHabitVisuals(habitName: string, defaultColor?: string) {
   };
 }
 
+const DOUBLE_TAP_MS = 700;
+
 export default function TodayScreen() {
   const t = useAppTheme();
   const router = useRouter();
   const navigation = useNavigation<DrawerNavigationProp<any>>();
   const insets = useSafeAreaInsets();
-  const { mode, setMode } = useMode();
-  const { detox, setDetox, streak: detoxStreak, refreshStreak } = useDetox();
+  const { mode, setMode, ready: modeReady } = useMode();
+  const { user, ready: authReady } = useAuth();
+  const {
+    detox,
+    setDetox,
+    streak: detoxStreak,
+    refreshStreak,
+    activeSession,
+    finishedSession,
+    startSession,
+    toggleTask,
+    logBlockedOpen,
+    stopSessionEarly,
+    dismissFinished,
+  } = useDetox();
+  const [startDetoxOpen, setStartDetoxOpen] = useState(false);
+  const [stopDetoxOpen, setStopDetoxOpen] = useState(false);
+  const [showUsualHabitsInDetox, setShowUsualHabitsInDetox] = useState(false);
   const { hardMode } = useHardMode();
   const { focusLock, frequentOpenWarning, dismissWarning } = useFocusLock();
 
   const [selectedDate, setSelectedDate] = useState<string>(todayISO());
   const [habits, setHabits] = useState<HabitRow[]>([]);
   const [loadingHabits, setLoadingHabits] = useState(true);
-  const [homeStreak, setHomeStreak] = useState(0);
-  const [hostelStreak, setHostelStreak] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  // The current place first, then the one people compare it with
+  const streakPlaces: [Mode, Mode] =
+    mode === "home" ? ["home", "hostel"] : [mode, "home"];
+  const [placeStreaks, setPlaceStreaks] = useState<Partial<Record<Mode, number>>>({});
   const [activeChallenge, setActiveChallenge] = useState<Challenge | null>(null);
   const scrollRef = useScrollToTopOnTabFocus();
 
   const habitsRef = useRef<HabitRow[]>([]);
   habitsRef.current = habits;
-  const togglingHabitsRef = useRef<Set<number>>(new Set());
+  /** Ticks still being saved, per habit */
+  const togglingHabitsRef = useRef<Map<number, number>>(new Map());
+  const lastTickRef = useRef({ id: 0, at: 0 });
+  const loadIdRef = useRef(0);
+  const listKeyRef = useRef("");
+
+  // The app can stay open past midnight: if it was showing today, move on to the new day
+  const lastTodayRef = useRef(todayISO());
+  useEffect(() => {
+    const check = () => {
+      const today = todayISO();
+      const previous = lastTodayRef.current;
+      if (today === previous) return;
+      lastTodayRef.current = today;
+      setSelectedDate((day) => (day === previous ? today : day));
+    };
+    const timer = setInterval(check, 30_000);
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") check();
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, []);
 
   const loadHabits = useCallback(
     async (silent = false, targetDate?: string, force = false) => {
-      if (!getCurrentFirebaseUser()) {
+      // At launch the session and place are still being restored. Keep the loading cards
+      // until then; this runs again once they are known.
+      if (!authReady || !modeReady) return;
+      if (!user) {
         setHabits([]);
-        setHomeStreak(0);
-        setHostelStreak(0);
+        setPlaceStreaks({});
         setActiveChallenge(null);
         setLoadingHabits(false);
         return;
       }
       const day = targetDate ?? selectedDate ?? todayISO();
+      const loadId = ++loadIdRef.current;
+      // Another day or place: don't leave the old list up to be ticked by mistake
+      const listKey = `${user.uid}_${day}_${mode}`;
+      if (listKey !== listKeyRef.current) {
+        listKeyRef.current = listKey;
+        habitsRef.current = [];
+        setHabits([]);
+        setLoadingHabits(true);
+      }
+      setLoadFailed(false);
       try {
         if (!silent && habitsRef.current.length === 0) {
           setLoadingHabits(true);
@@ -202,75 +275,112 @@ export default function TodayScreen() {
           getTodayHabits(mode, detox, force, day),
           getChallenges().catch(() => []),
         ]);
-        setHabits(rows);
+        if (loadId !== loadIdRef.current) return; // a newer load is on its way
+        // A tick still being saved isn't in these rows yet
+        setHabits((prev) =>
+          rows.map((row) => {
+            const shown = togglingHabitsRef.current.has(row.id)
+              ? prev.find((h) => h.id === row.id)
+              : undefined;
+            return shown
+              ? {
+                ...row,
+                completed: shown.completed,
+                completedTier: shown.completedTier,
+                steps: shown.steps,
+              }
+              : row;
+          }),
+        );
+        setLoadingHabits(false);
 
         const curChall = challengesList.find((c) => c.status === "active") ?? null;
         setActiveChallenge(curChall);
 
         const [hs, hos] = await Promise.all([
           getModeStreak("home"),
-          getModeStreak("hostel"),
+          getModeStreak(mode === "home" ? "hostel" : mode),
         ]);
-        setHomeStreak(hs);
-        setHostelStreak(hos);
+        setPlaceStreaks({ home: hs, [mode === "home" ? "hostel" : mode]: hos });
 
         if (detox) {
           await refreshStreak();
         }
       } catch (e) {
         console.error("Failed to load habits", e);
+        if (loadId === loadIdRef.current) setLoadFailed(true);
       } finally {
-        setLoadingHabits(false);
+        if (loadId === loadIdRef.current) setLoadingHabits(false);
       }
     },
-    [mode, detox, refreshStreak, selectedDate],
+    [mode, detox, refreshStreak, selectedDate, user, authReady, modeReady],
   );
 
   useFocusEffect(
     useCallback(() => {
       const hasExistingHabits = habitsRef.current.length > 0;
-      loadHabits(hasExistingHabits, selectedDate);
-    }, [loadHabits, selectedDate]),
+      void loadHabits(hasExistingHabits, selectedDate).then(async () => {
+        // Show what was logged in Deen, Fitness, Focus or Diet since the last visit
+        if (!user || !authReady || !modeReady || selectedDate !== todayISO()) return;
+        const changed = await autoTickHabits().catch(() => false);
+        if (changed) await loadHabits(true, selectedDate, true);
+      });
+    }, [loadHabits, selectedDate, user, authReady, modeReady]),
   );
 
-  const handleToggle = async (habitId: number, tier?: HabitDifficultyTier) => {
+  // A log saved just before coming back here can finish ticking after the list was read
+  useEffect(
+    () =>
+      onHabitsAutoTicked(() => {
+        if (selectedDate === todayISO()) void loadHabits(true, selectedDate, true);
+      }),
+    [loadHabits, selectedDate],
+  );
+
+  /** Saves how many times a habit is done; reaching its target ticks it. */
+  const saveSteps = async (habitId: number, nextSteps: number, tier?: HabitDifficultyTier) => {
     if (selectedDate > todayISO()) {
       Alert.alert("Future Date", "Habits cannot be logged in advance for future dates.");
       return;
     }
-
-    if (togglingHabitsRef.current.has(habitId)) {
-      return;
-    }
-    togglingHabitsRef.current.add(habitId);
-
-    const row = habits.find((h) => h.id === habitId);
-    if (hardMode && row && row.completed) {
-      togglingHabitsRef.current.delete(habitId);
+    const row = habitsRef.current.find((h) => h.id === habitId);
+    if (!row) return;
+    const target = targetOf(row);
+    const steps = Math.max(0, Math.min(target, nextSteps));
+    const isDone = steps >= target;
+    const wasDone = Boolean(row.completed);
+    if (hardMode && steps < (row.steps ?? 0)) {
       Alert.alert("Hard Mode", "Unchecking habits is disabled. Stay accountable — finish the day clean.");
       return;
     }
 
-    const previousHabits = habitsRef.current;
-    const nextCompleted = row ? !row.completed : true;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    const saving = togglingHabitsRef.current;
+    saving.set(habitId, (saving.get(habitId) ?? 0) + 1);
+    const finishSaving = () => {
+      const left = (saving.get(habitId) ?? 1) - 1;
+      if (left > 0) saving.set(habitId, left);
+      else saving.delete(habitId);
+    };
+    const listKey = listKeyRef.current;
+    if (isDone) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    else Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
-    // 1. Instant optimistic update in local state (0ms)
-    setHabits((prev) =>
-      prev.map((h) =>
-        h.id === habitId
-          ? {
-            ...h,
-            completed: nextCompleted ? 1 : 0,
-            completedTier: nextCompleted ? tier ?? "standard" : undefined,
-          }
-          : h,
-      ),
-    );
+    // 1. Show it at once. The ref is updated too, so the next quick tap counts on from here.
+    const show = (change: Partial<HabitRow>) => {
+      habitsRef.current = habitsRef.current.map((h) => (h.id === habitId ? { ...h, ...change } : h));
+      setHabits((prev) => prev.map((h) => (h.id === habitId ? { ...h, ...change } : h)));
+    };
+    show({
+      steps,
+      completed: isDone ? 1 : 0,
+      completedTier: isDone ? tier ?? "standard" : undefined,
+    });
 
-    // 2. Persist to Firestore & sync cache + challenge progression
+    // 2. Save it, then update the challenge when the habit was finished or reopened
     try {
-      await toggleHabit(habitId, selectedDate, mode, tier, nextCompleted);
+      await setHabitSteps(habitId, selectedDate, mode, () => ({ steps }), tier);
+      finishSaving();
+      if (isDone === wasDone) return;
       const challProg = await syncAutoChallengeProgress();
       if (challProg?.completedChallenge) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -279,10 +389,12 @@ export default function TodayScreen() {
           `Congratulations! You completed Challenge #${challProg.completedChallenge.id}: "${challProg.completedChallenge.name}" (+${challProg.completedChallenge.xp} XP)!\n\nNext challenge is now unlocked.`,
         );
       }
-      await loadHabits(true, selectedDate, true);
+      if (saving.size === 0 && listKeyRef.current === listKey) {
+        await loadHabits(true, selectedDate, true);
+      }
 
       // Real-time Achievement Unlocked celebration when user checks off a habit
-      if (nextCompleted) {
+      if (isDone) {
         syncFirestoreAchievements()
           .then((newly) => {
             if (newly.length > 0) {
@@ -298,25 +410,77 @@ export default function TodayScreen() {
           .catch(() => { });
       }
     } catch (e) {
-      console.error("Failed to toggle habit:", e);
-      setHabits(previousHabits);
-      Alert.alert("Sync Failed", "Could not update habit in Firestore. Please check your internet connection.");
-      await loadHabits(true, selectedDate, true);
-    } finally {
-      togglingHabitsRef.current.delete(habitId);
+      finishSaving();
+      if (noticeSavedLater(e)) return;
+      console.error("Failed to save habit:", e);
+      if (listKeyRef.current === listKey) {
+        show({ steps: row.steps, completed: row.completed, completedTier: row.completedTier });
+      }
+      Alert.alert("Not saved", "Check your internet connection and try again.");
+      if (saving.size === 0) await loadHabits(true, selectedDate, true);
     }
   };
 
-  const handleDetoxToggle = async (value: boolean) => {
-    Haptics.notificationAsync(
-      value ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Warning,
+  /** One tap is one time done. A finished habit goes back by one. */
+  const handleTick = (habitId: number) => {
+    const row = habitsRef.current.find((h) => h.id === habitId);
+    if (!row) return;
+    // An accidental double tap must not take back the tick it just made
+    const now = Date.now();
+    const repeated = lastTickRef.current.id === habitId && now - lastTickRef.current.at < DOUBLE_TAP_MS;
+    lastTickRef.current = { id: habitId, at: now };
+    if (row.completed && repeated) return;
+    const next = (row.steps ?? 0) + (row.completed ? -1 : 1);
+    const levels = (
+      [
+        ["Minimum", "minimum"],
+        ["Standard", "standard"],
+        ["Ambitious", "ambitious"],
+      ] as const
+    ).filter(([, tier]) => row.difficultyLevels?.[tier]);
+    // With difficulty levels, finishing asks which one was done
+    if (next < targetOf(row) || levels.length < 2 || selectedDate > todayISO()) {
+      void saveSteps(habitId, next, levels.length === 1 ? levels[0][1] : undefined);
+      return;
+    }
+    Alert.alert(
+      "Which level did you do?",
+      levels.map(([label, tier]) => `${label}: ${row.difficultyLevels?.[tier]}`).join("\n"),
+      [
+        ...levels.map(([label, tier]) => ({
+          text: label,
+          onPress: () => void saveSteps(habitId, next, tier),
+        })),
+        // Android shows three buttons at most; there, tapping outside cancels
+        ...(Platform.OS === "ios" ? [{ text: "Cancel", style: "cancel" as const }] : []),
+      ],
+      { cancelable: true },
     );
-    await setDetox(value);
   };
 
-  const completed = habits.filter((h) => h.completed).length;
-  const pending = Math.max(0, habits.length - completed);
-  const pct = habits.length > 0 ? Math.round((completed / habits.length) * 100) : 0;
+  const handleUndoStep = (habitId: number) => {
+    const row = habitsRef.current.find((h) => h.id === habitId);
+    if (row) void saveSteps(habitId, (row.steps ?? 0) - 1);
+  };
+
+  const handleDetoxToggle = async (value: boolean) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (value) {
+      setStartDetoxOpen(true);
+      return;
+    }
+    if (activeSession) {
+      setStopDetoxOpen(true);
+      return;
+    }
+    await setDetox(false);
+  };
+
+  // Namaz on an Excused day stays on the list but isn't part of the score
+  const counted = habits.filter((h) => !h.excused);
+  const completed = counted.filter((h) => h.completed).length;
+  const pending = Math.max(0, counted.length - completed);
+  const pct = counted.length > 0 ? Math.round((completed / counted.length) * 100) : 0;
   const weekDays = useMemo(() => getWeekDays(selectedDate), [selectedDate]);
 
   // Pair habits for 2-column grid rendering
@@ -330,10 +494,13 @@ export default function TodayScreen() {
 
   const progressBarCount = Math.max(habits.length, 8);
 
+  const isDetoxCanvas = Boolean(activeSession || finishedSession);
+
   return (
+    <>
     <ScrollView
       ref={scrollRef}
-      style={{ flex: 1, backgroundColor: "#F4F5FA" }}
+      style={{ flex: 1, backgroundColor: isDetoxCanvas ? "#DDF6EC" : "#F4F5FA" }}
       contentContainerStyle={[
         styles.scroll,
         {
@@ -346,7 +513,13 @@ export default function TodayScreen() {
       {/* ─── 1. Header (Date, Title & Detox Toggle) ────────────────── */}
       <View style={styles.headerRow}>
         <View style={styles.headerTitleWrap}>
-          <Text style={styles.headerDateLabel}>{formatDisplayDate(selectedDate)}</Text>
+          <Text style={styles.headerDateLabel}>
+            {activeSession
+              ? "Detox is on"
+              : finishedSession
+                ? "Detox finished"
+                : formatDisplayDate(selectedDate)}
+          </Text>
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -362,9 +535,9 @@ export default function TodayScreen() {
         <View style={styles.detoxCapsule}>
           <Text style={styles.detoxCapsuleText}>Detox</Text>
           <Switch
-            value={detox}
+            value={Boolean(activeSession) || detox}
             onValueChange={handleDetoxToggle}
-            trackColor={{ false: "#E2E8F0", true: "#10B981" }}
+            trackColor={{ false: "#E2E8F0", true: "#0B6B53" }}
             thumbColor="#FFFFFF"
             ios_backgroundColor="#E2E8F0"
             style={Platform.OS === "ios" ? { transform: [{ scaleX: 0.8 }, { scaleY: 0.8 }] } : undefined}
@@ -372,6 +545,62 @@ export default function TodayScreen() {
         </View>
       </View>
 
+      {/* ─── DETOX 4: FINISHED CELEBRATION ─────────────────────────── */}
+      {finishedSession ? (
+        <DetoxFinishedView
+          session={finishedSession}
+          onBackToDay={() => {
+            void dismissFinished();
+          }}
+        />
+      ) : activeSession ? (
+        /* ─── DETOX 2: ACTIVE EMERALD VIEW ─────────────────────────── */
+        <>
+          <DetoxActiveView
+            session={activeSession}
+            usualDoneCount={completed}
+            usualTotalCount={counted.length}
+            showUsualHabits={showUsualHabitsInDetox}
+            onToggleShowUsualHabits={() =>
+              setShowUsualHabitsInDetox((v) => !v)
+            }
+            onToggleTask={(taskId) => {
+              void toggleTask(taskId);
+            }}
+            onTapBlockedCategory={() => {
+              void logBlockedOpen();
+            }}
+            onPressUrge={() => router.push("/urgeMode")}
+          />
+
+          {showUsualHabitsInDetox && habitPairs.length > 0 ? (
+            <View style={styles.gridContainer}>
+              {habitPairs.map((pair, rowIdx) => (
+                <View key={rowIdx} style={styles.gridRow}>
+                  {pair.map((habit) => (
+                    <HabitGridCard
+                      key={habit.id}
+                      habit={habit}
+                      onToggle={handleTick}
+                      onUndoStep={hardMode ? undefined : handleUndoStep}
+                      onPress={() =>
+                        router.push({
+                          pathname: "/habitDetail",
+                          params: { id: String(habit.id) },
+                        })
+                      }
+                    />
+                  ))}
+                  {pair.length === 1 && (
+                    <View style={[styles.gridCard, { opacity: 0, elevation: 0 }]} />
+                  )}
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </>
+      ) : (
+        <>
       {/* ─── 2. 7-Day Strip (Sun..Sat) ───────────────────────────── */}
       <View style={styles.calendarStrip}>
         {weekDays.map((day) => (
@@ -380,7 +609,6 @@ export default function TodayScreen() {
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               setSelectedDate(day.iso);
-              loadHabits(false, day.iso);
             }}
             style={styles.calendarDayCol}
           >
@@ -430,13 +658,15 @@ export default function TodayScreen() {
 
         <View style={styles.heroContent}>
           {/* Top Label */}
-          <Text style={styles.heroLabel}>Habits done today</Text>
+          <Text style={styles.heroLabel}>
+            {selectedDate === todayISO() ? "Habits done today" : "Habits done that day"}
+          </Text>
 
           {/* Main Stat & Percentage Badge */}
           <View style={styles.heroStatRow}>
             <View style={styles.heroNumberGroup}>
               <Text style={styles.heroLargeNumber}>{completed}</Text>
-              <Text style={styles.heroTotalFraction}> / {habits.length}</Text>
+              <Text style={styles.heroTotalFraction}> / {counted.length}</Text>
             </View>
             <View style={styles.heroPctBadge}>
               <Text style={styles.heroPctText}>{pct}%</Text>
@@ -460,14 +690,16 @@ export default function TodayScreen() {
 
           {/* Two Streak Boxes */}
           <View style={styles.streaksRow}>
-            <View style={styles.streakBox}>
-              <Text style={styles.streakLabel}>Home streak</Text>
-              <Text style={styles.streakValue}>{homeStreak} days</Text>
-            </View>
-            <View style={styles.streakBox}>
-              <Text style={styles.streakLabel}>Hostel streak</Text>
-              <Text style={styles.streakValue}>{hostelStreak} days</Text>
-            </View>
+            {streakPlaces.map((place) => (
+              <View key={place} style={styles.streakBox}>
+                <Text style={styles.streakLabel}>
+                  {STANDARD_MODES.find((m) => m.value === place)?.label} streak
+                </Text>
+                <Text style={styles.streakValue}>
+                  {placeStreaks[place] ?? 0} {placeStreaks[place] === 1 ? "day" : "days"}
+                </Text>
+              </View>
+            ))}
           </View>
 
           {/* Bottom Challenge Row */}
@@ -484,12 +716,14 @@ export default function TodayScreen() {
                   Challenge #{activeChallenge?.id ?? 1}
                 </Text>
                 <Text style={styles.challengeSubtitle}>
-                  Day {activeChallenge?.progress ? (activeChallenge.progress === 1 ? "One" : activeChallenge.progress) : "One"} · {completed} / {Math.max(1, Math.ceil(habits.length * 0.5))}
+                  Day {activeChallenge?.progress ?? 0} of {activeChallenge?.duration ?? 1}
                 </Text>
               </View>
             </View>
             <Text style={styles.challengeRightText}>
-              Finish 50% to{"\n"}advance
+              {selectedDate === todayISO() && pct >= 50
+                ? "Done for\ntoday"
+                : "Finish 50% to\nadvance"}
             </Text>
           </Pressable>
         </View>
@@ -528,12 +762,20 @@ export default function TodayScreen() {
 
       {/* ─── 6. Today's Habits Section & 2-Column Grid ─────────────── */}
       <View style={styles.habitsHeaderRow}>
-        <Text style={styles.habitsSectionTitle}>Today's habits</Text>
+        <Text style={styles.habitsSectionTitle}>
+          {selectedDate === todayISO() ? "Today's habits" : "That day's habits"}
+        </Text>
         <Text style={styles.habitsCountText}>{pending} left</Text>
       </View>
 
       {loadingHabits ? (
         <HabitsLoadingSkeleton count={4} variant="grid" tone="light" />
+      ) : habits.length === 0 && loadFailed ? (
+        <Pressable style={styles.emptyStateCard} onPress={() => loadHabits(false, selectedDate, true)}>
+          <Ionicons name="cloud-offline-outline" size={32} color="#94A3B8" />
+          <Text style={styles.emptyStateTitle}>Couldn't load your habits</Text>
+          <Text style={styles.emptyStateSubtitle}>Check your connection, then tap here to try again.</Text>
+        </Pressable>
       ) : habits.length === 0 ? (
         <View style={styles.emptyStateCard}>
           <Ionicons name="sparkles-outline" size={32} color="#94A3B8" />
@@ -548,7 +790,8 @@ export default function TodayScreen() {
                 <HabitGridCard
                   key={habit.id}
                   habit={habit}
-                  onToggle={handleToggle}
+                  onToggle={handleTick}
+                  onUndoStep={hardMode ? undefined : handleUndoStep}
                   onPress={() =>
                     router.push({
                       pathname: "/habitDetail",
@@ -557,12 +800,38 @@ export default function TodayScreen() {
                   }
                 />
               ))}
-              {pair.length === 1 && <View style={{ flex: 1 }} />}
+              {/* An invisible card keeps a lone last card the same width */}
+              {pair.length === 1 && <View style={[styles.gridCard, { opacity: 0, elevation: 0 }]} />}
             </View>
           ))}
         </View>
       )}
+        </>
+      )}
     </ScrollView>
+
+    {/* ─── DETOX 1: START MODAL ──────────────────────────────────── */}
+    <StartDetoxModal
+      visible={startDetoxOpen}
+      onClose={() => setStartDetoxOpen(false)}
+      onStart={async (preset, blocked) => {
+        setStartDetoxOpen(false);
+        setShowUsualHabitsInDetox(false);
+        await startSession(preset, blocked);
+      }}
+    />
+
+    {/* ─── DETOX 3: STOP EARLY MODAL ─────────────────────────────── */}
+    <StopDetoxModal
+      visible={stopDetoxOpen}
+      session={activeSession}
+      onKeepGoing={() => setStopDetoxOpen(false)}
+      onStopDetox={async () => {
+        setStopDetoxOpen(false);
+        await stopSessionEarly();
+      }}
+    />
+    </>
   );
 }
 
@@ -570,16 +839,19 @@ export default function TodayScreen() {
 function HabitGridCard({
   habit,
   onToggle,
+  onUndoStep,
   onPress,
 }: {
   habit: HabitRow;
   onToggle: (id: number) => void;
+  onUndoStep?: (id: number) => void;
   onPress: () => void;
 }) {
   const isDone = habit.completed === 1;
   const visuals = getHabitVisuals(habit.name, habit.color);
-  const target = habit.targetPerDay ?? 1;
+  const target = targetOf(habit);
   const isMultiStep = target > 1;
+  const doneSteps = isDone ? target : Math.min(target, habit.steps ?? 0);
 
   return (
     <Pressable
@@ -591,9 +863,15 @@ function HabitGridCard({
     >
       {/* Top row: Left Icon container, Right Checkbox circle */}
       <View style={styles.gridCardTop}>
-        <View style={[styles.gridIconWrap, { backgroundColor: visuals.bg }]}>
-          <Ionicons name={visuals.iconName as any} size={22} color={visuals.color} />
-        </View>
+        {habit.customLook ? (
+          <View style={[styles.gridIconWrap, { backgroundColor: habit.color + "20" }]}>
+            <HabitIconView icon={parseHabitIcon(habit.icon)} color={habit.color} size={22} />
+          </View>
+        ) : (
+          <View style={[styles.gridIconWrap, { backgroundColor: visuals.bg }]}>
+            <Ionicons name={visuals.iconName as any} size={22} color={visuals.color} />
+          </View>
+        )}
 
         <Pressable
           onPress={(e) => {
@@ -601,12 +879,24 @@ function HabitGridCard({
             onToggle(habit.id);
           }}
           hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={
+            isDone
+              ? `Undo ${habit.name}`
+              : isMultiStep
+                ? `Add one to ${habit.name}`
+                : `Mark ${habit.name} done`
+          }
           style={[
             styles.checkCircle,
             isDone ? styles.checkCircleDone : styles.checkCircleTodo,
           ]}
         >
-          {isDone && <Ionicons name="checkmark" size={17} color="#FFFFFF" />}
+          {isDone ? (
+            <Ionicons name="checkmark" size={17} color="#FFFFFF" />
+          ) : isMultiStep ? (
+            <Ionicons name="add" size={18} color="#64748B" />
+          ) : null}
         </Pressable>
       </View>
 
@@ -618,9 +908,24 @@ function HabitGridCard({
 
         {isMultiStep ? (
           <View style={{ marginTop: 4 }}>
-            <Text style={styles.gridCardStatus}>
-              {habit.completed || 0} of {target} today
-            </Text>
+            <View style={styles.stepRow}>
+              <Text style={styles.gridCardStatus}>
+                {habit.excused ? "Excused today" : `${doneSteps} of ${target} today`}
+              </Text>
+              {onUndoStep && doneSteps > 0 && !isDone ? (
+                <Pressable
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    onUndoStep(habit.id);
+                  }}
+                  hitSlop={12}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Take one off ${habit.name}`}
+                >
+                  <Ionicons name="remove-circle-outline" size={20} color="#94A3B8" />
+                </Pressable>
+              ) : null}
+            </View>
             <View style={styles.miniBarRow}>
               {Array.from({ length: target }).map((_, i) => (
                 <View
@@ -629,7 +934,7 @@ function HabitGridCard({
                     styles.miniBar,
                     {
                       backgroundColor:
-                        i < (habit.completed || 0) ? "#3B82F6" : "#E2E8F0",
+                        i < doneSteps ? "#3B82F6" : "#E2E8F0",
                     },
                   ]}
                 />
@@ -638,7 +943,13 @@ function HabitGridCard({
           </View>
         ) : (
           <Text style={styles.gridCardStatus}>
-            {isDone ? "Done" : "To do"}
+            {!isDone
+              ? habit.excused
+                ? "Excused today"
+                : "To do"
+              : habit.difficultyLevels && habit.completedTier
+                ? `Done · ${habit.completedTier}`
+                : "Done"}
           </Text>
         )}
       </View>

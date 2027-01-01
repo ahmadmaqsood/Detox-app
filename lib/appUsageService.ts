@@ -1,4 +1,4 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { UserAsyncStorage as AsyncStorage } from "@/lib/userScopedStorage";
 import * as Notifications from "expo-notifications";
 import { Alert, Linking, Platform } from "react-native";
 import { todayISO } from "@/lib/dateUtils";
@@ -205,6 +205,7 @@ export async function startAppSessionTimer(
         body: `Your ${durationMinutes}-minute session for ${appName} has finished. Please close the app and step away.`,
         sound: true,
         priority: Notifications.AndroidNotificationPriority.MAX,
+        data: { keep: true, route: "/(drawer)/appUsage" },
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,

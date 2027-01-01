@@ -3,6 +3,7 @@ import * as Haptics from "expo-haptics";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
 import {
+  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -33,6 +34,8 @@ import {
 } from "@/lib/health/healthStorage";
 import { HEALTH_COLORS, HEALTH_RADIUS } from "@/lib/health/healthTheme";
 import type { FoodItem, MealSlot, MealSlotItem } from "@/lib/health/types";
+
+const MAX_BOOST_GRAMS = 300;
 
 const DAY_LETTERS = [
   { wd: 1, lbl: "M" },
@@ -111,6 +114,14 @@ export default function DietPlanScreen() {
     setFoodQuery("");
   };
 
+  // Meals are matched to their time by name too, so two times never share one
+  const newSnackName = () => {
+    const taken = new Set(slots.map((s) => s.name));
+    let n = 1;
+    while (taken.has(n === 1 ? "Snack" : `Snack ${n}`)) n++;
+    return n === 1 ? "Snack" : `Snack ${n}`;
+  };
+
   const handleSaveSlot = async () => {
     if (!editing) return;
     const localTime = `${String(hour24).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
@@ -139,26 +150,40 @@ export default function DietPlanScreen() {
     void rebuildHealthNotifications();
   };
 
+  // Bigger portions of the protein foods already in the plan, leanest first, just enough
+  // and within the calorie goal. Bread or oats would mostly add calories.
   const applyCoachProteinBoost = async () => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
-    const dinner = slots.find((s) => s.name.toLowerCase().includes("dinner"));
-    const lunch = slots.find((s) => s.name.toLowerCase().includes("lunch"));
-    if (dinner) {
-      const updatedItems = dinner.items.map((it) =>
-        it.name.toLowerCase().includes("chicken") ? { ...it, grams: 200 } : it,
-      );
-      await saveMealSlot({ ...dinner, items: updatedItems });
+    const boosted = foodSlots.map((s) => ({ ...s, items: s.items.map((it) => ({ ...it })) }));
+    const lean = (it: MealSlotItem) => it.proteinPer100g / Math.max(1, it.kcalPer100g);
+    const candidates = boosted
+      .flatMap((s) => s.items)
+      .filter((it) => it.proteinPer100g >= 8 && lean(it) >= 0.05)
+      .sort((a, b) => lean(b) - lean(a));
+    let gap = proteinGap;
+    let room = targetKcal * 1.05 - totalPlan.kcal;
+    for (const it of candidates) {
+      while (gap > 0 && it.grams + 25 <= MAX_BOOST_GRAMS && room >= it.kcalPer100g / 4) {
+        it.grams += 25;
+        gap -= it.proteinPer100g / 4;
+        room -= it.kcalPer100g / 4;
+      }
     }
-    if (lunch) {
-      const updatedItems = lunch.items.map((it) =>
-        it.name.toLowerCase().includes("egg") ? { ...it, grams: 150 } : it,
+    if (gap === proteinGap) {
+      Alert.alert(
+        "Add a protein food",
+        "Bigger portions don't fit your calories. Swap some rice, bread or oil for chicken, fish, eggs or daal.",
       );
-      await saveMealSlot({ ...lunch, items: updatedItems });
+      return;
+    }
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
+    for (const [i, slot] of boosted.entries()) {
+      if (slot.items.some((it, k) => it.grams !== foodSlots[i].items[k].grams)) await saveMealSlot(slot);
     }
     await load();
     void rebuildHealthNotifications();
   };
 
+  const isNew = !!editing && !slots.some((s) => s.id === editing.id);
   const isPm = hour24 >= 12;
   const h12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
   const editTotalKcal = sumSlotItems(editItems).kcal;
@@ -204,7 +229,9 @@ export default function DietPlanScreen() {
               ? `Add your daily meal times below to plan toward ${targetKcal.toLocaleString()} kcal and ${targetProtein} g protein.`
               : proteinGap >= 10
                 ? `Protein goal is ${targetProtein} g, so this plan is ${proteinGap} g short.`
-                : `Hits your ${targetProtein} g protein target cleanly.`}
+                : totalPlan.p >= targetProtein
+                  ? `Reaches your ${targetProtein} g protein goal.`
+                  : `Close to your ${targetProtein} g protein goal.`}
           </Text>
         </View>
 
@@ -214,7 +241,7 @@ export default function DietPlanScreen() {
             <CoachFigure size={48} />
             <View style={{ flex: 1, gap: 8 }}>
               <Text style={styles.coachText}>
-                Your plan is {proteinGap} g short on protein. Boost chicken or eggs in your main meals to close the gap.
+                Your plan is {proteinGap} g short on protein. Bigger portions of your protein foods close the gap.
               </Text>
               <Pressable onPress={applyCoachProteinBoost} style={styles.lavBtn}>
                 <Text style={styles.lavBtnText}>Apply the fix</Text>
@@ -324,7 +351,7 @@ export default function DietPlanScreen() {
           onPress={() =>
             openEditor({
               id: makeId("slot"),
-              name: "Snack",
+              name: newSnackName(),
               localTime: "16:00",
               weekdays: [1, 2, 3, 4, 5, 6, 7],
               alarm: true,
@@ -344,7 +371,7 @@ export default function DietPlanScreen() {
       <HealthBottomNav
         module="diet"
         active="plan"
-        onFabPress={() => router.replace("/(drawer)/diet" as any)}
+        onFabPress={() => router.replace("/(drawer)/diet?add=1" as any)}
       />
 
       {/* Exact Screenshot 7: Edit One Meal Time Modal */}
@@ -354,7 +381,7 @@ export default function DietPlanScreen() {
             <Pressable onPress={() => setEditing(null)} style={styles.backBtn}>
               <Ionicons name="chevron-back" size={20} color={HEALTH_COLORS.ink} />
             </Pressable>
-            <Text style={styles.modalTitle}>Edit {editing?.name.toLowerCase() ?? "meal"}</Text>
+            <Text style={styles.modalTitle}>{isNew ? "New" : "Edit"} {editing?.name.toLowerCase() ?? "meal"}</Text>
             <View style={{ width: 42 }} />
           </View>
 
@@ -488,7 +515,7 @@ export default function DietPlanScreen() {
             <View style={styles.whiteCard}>
               <SwitchRow
                 title="Alarm at meal time"
-                sub="Full screen, with sound"
+                sub="Rings with sound, one tap to log it"
                 value={alarmOn}
                 onChange={setAlarmOn}
               />
@@ -536,7 +563,7 @@ export default function DietPlanScreen() {
               style={{ height: 60, borderRadius: 30 }}
             />
 
-            {editing && !editing.isGymMarker && (
+            {editing && !isNew && !editing.isGymMarker && (
               <ActionButton
                 label="Delete meal time"
                 variant="outline"
@@ -578,6 +605,7 @@ function SwitchRow({
         value={value}
         onValueChange={onChange}
         trackColor={{ false: "#CBD5E1", true: HEALTH_COLORS.steps }}
+        thumbColor="#FFFFFF"
       />
     </View>
   );

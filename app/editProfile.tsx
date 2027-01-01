@@ -25,6 +25,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { EmailStatusField } from "@/components/auth/EmailStatusField";
 import {
   SectionTitleRow,
   SpiritualButton,
@@ -218,6 +219,8 @@ export default function EditProfileScreen() {
             style={styles.textInput}
           />
         </View>
+
+        <EmailStatusField />
 
         {/* Body Details Section */}
         <View style={styles.bodyHeader}>

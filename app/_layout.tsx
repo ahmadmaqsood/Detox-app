@@ -3,6 +3,7 @@ import {
   DefaultTheme,
   ThemeProvider,
 } from "@react-navigation/native";
+import { todayISO } from "@/lib/dateUtils";
 import { useFonts } from "expo-font";
 import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
@@ -13,18 +14,24 @@ import "react-native-gesture-handler";
 import "react-native-reanimated";
 
 import { resolveAuthNavigation } from "@/lib/authNavigation";
+import { signOutUser } from "@/lib/firebase";
 import {
   initDB,
   isOnboardingComplete,
   recordLastActiveNow,
+  removeStoredPassword,
   syncOnboardingFromLocalToFirestore,
+  watchAccountDeactivated,
 } from "@/lib/firestoreDatabase";
+import { startLiveSync } from "@/lib/liveSync";
 import { registerHealthNotificationListener } from "@/lib/health/healthNotificationActions";
 import {
   ensureNotificationHandler,
   rescheduleSmartNotifications,
 } from "@/lib/smartNotifications";
 import { AppearanceProvider, useAppearance } from "@/store/AppearanceContext";
+import { PrivacyGate } from "@/components/security/PrivacyGate";
+import { AppSettingsProvider } from "@/store/AppSettingsContext";
 import { AuthProvider, useAuth } from "@/store/AuthContext";
 import { DetoxProvider } from "@/store/DetoxContext";
 import { FocusProvider } from "@/store/FocusContext";
@@ -63,10 +70,18 @@ function RootLayoutNav() {
   return (
     <AppearanceProvider>
       <AuthProvider>
-        <RootLayoutNavInner />
+        <AppSettingsProvider>
+          <RootLayoutNavInner />
+          <PrivacyGate />
+        </AppSettingsProvider>
       </AuthProvider>
     </AppearanceProvider>
   );
+}
+
+/** Changes on a new day or in another timezone. */
+function plannedDay(): string {
+  return `${todayISO()} ${new Date().getTimezoneOffset()}`;
 }
 
 function RootLayoutNavInner() {
@@ -77,19 +92,21 @@ function RootLayoutNavInner() {
   const { user, ready: authReady } = useAuth();
   const t = scheme === "light" ? colors.light : colors.dark;
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  const hadUserRef = useRef(false);
+  const plannedDayRef = useRef(plannedDay());
 
   useEffect(() => {
     if (!authReady || !user) return;
     let cancelled = false;
     void (async () => {
       try {
-        const { getUserProfile } = await import("@/lib/firestoreDatabase");
-        const { signOutUser } = await import("@/lib/firebase");
-        const { isLocalSessionStillValid } = await import(
+        const { getUserProfile, isProfileDeactivated, repairUserProfile } =
+          await import("@/lib/firestoreDatabase");
+        const { isLocalSessionStillValid, refreshEmailStatus } = await import(
           "@/lib/auth/authService"
         );
         const profile = await getUserProfile(user.uid);
-        if (profile && (profile.isDeleted === true || profile.isActive === false)) {
+        if (isProfileDeactivated(profile)) {
           await signOutUser();
           router.replace("/login");
           return;
@@ -103,11 +120,23 @@ function RootLayoutNavInner() {
           router.replace("/login");
           return;
         }
+        if (profile && "password" in profile) {
+          await removeStoredPassword(user.uid).catch(() => {});
+        }
+        if (!profile?.email || !profile.firstName) {
+          await repairUserProfile(user.uid, user).catch(() => {});
+        }
+        void refreshEmailStatus();
         await syncOnboardingFromLocalToFirestore();
         const { syncOnboardingAnswersToFirestore } = await import(
           "@/lib/onboarding/onboardingStorage"
         );
         await syncOnboardingAnswersToFirestore().catch(() => {});
+        const { touchLastActiveOncePerDay, registerCurrentDevice } = await import(
+          "@/lib/schema/canonicalSync"
+        );
+        void touchLastActiveOncePerDay();
+        void registerCurrentDevice();
         await initDB();
       } catch (e: any) {
         const msg = String(e?.message ?? e ?? "");
@@ -122,6 +151,14 @@ function RootLayoutNavInner() {
       cancelled = true;
     };
   }, [authReady, user, router]);
+
+  // Deactivated while in use, for example from another phone: log out right away.
+  useEffect(() => {
+    if (!user) return;
+    return watchAccountDeactivated(user.uid, () => {
+      void signOutUser().then(() => router.replace("/login"));
+    });
+  }, [user, router]);
 
   const navigationTheme = useMemo(() => {
     const base = scheme === "light" ? DefaultTheme : DarkTheme;
@@ -168,12 +205,21 @@ function RootLayoutNavInner() {
     };
   }, [authReady, user, segments, pathname, router]);
 
+  useEffect(() => (user ? startLiveSync(user.uid) : undefined), [user]);
+
   useEffect(() => {
     ensureNotificationHandler();
-    const detach = registerHealthNotificationListener(router);
-    if (!authReady || !user) return detach;
+    if (!authReady) return;
+    if (!user) {
+      // Signed out: drop the previous account's reminders from this phone.
+      if (hadUserRef.current) void rescheduleSmartNotifications();
+      hadUserRef.current = false;
+      return;
+    }
+    hadUserRef.current = true;
     void rescheduleSmartNotifications();
-    return detach;
+    // Taps open screens that need an account, so listen only while signed in.
+    return registerHealthNotificationListener(router);
   }, [authReady, user, router]);
 
   useEffect(() => {
@@ -183,6 +229,12 @@ function RootLayoutNavInner() {
       if (next === "active") {
         if (user) {
           void recordLastActiveNow().catch(() => { });
+          // Some reminders are planned only a few days ahead, and follow the phone's timezone
+          const planned = plannedDay();
+          if (planned !== plannedDayRef.current) {
+            plannedDayRef.current = planned;
+            void rescheduleSmartNotifications();
+          }
           import("@/lib/pedometerService")
             .then((m) => m.syncPedometerSensorSteps())
             .catch(() => { });
@@ -423,6 +475,55 @@ function RootLayoutNavInner() {
                   options={{
                     headerShown: false,
                     animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenToday"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenCity"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="deenCalc"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanDuas"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="ramadanFidya"
+                  options={{
+                    headerShown: false,
+                    animation: "ios_from_right",
+                    animationDuration: 260,
+                  }}
+                />
+                <Stack.Screen
+                  name="fastingSiren"
+                  options={{
+                    headerShown: false,
+                    presentation: "fullScreenModal",
+                    animation: "fade_from_bottom",
                     animationDuration: 260,
                   }}
                 />

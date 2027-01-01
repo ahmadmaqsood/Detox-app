@@ -58,6 +58,8 @@ export interface Habit {
   name: string;
   icon: string;       // JSON-encoded HabitIcon
   color: string;
+  /** The user picked this icon and colour, so show them instead of ones guessed from the name */
+  customLook?: boolean;
   mode: Mode;
   lifeArea: LifeArea;
   targetPerDay: number;
@@ -70,6 +72,8 @@ export interface Habit {
   // ─── Adaptive Habits & Routines (System 1) ─────────────────
   /** Elastic difficulty tier descriptions */
   difficultyLevels?: HabitDifficultyLevels;
+  /** The user's own name for the life area; `lifeArea` holds the closest built-in one */
+  customLifeArea?: string;
   /** Preferred time-of-day slot */
   timeSlot?: TimeSlot;
   /** Habit stacking: Anchor habit ID or event name */
@@ -111,6 +115,12 @@ export interface DailyHabitEntry {
   time: string | null;
   detoxOnly?: boolean;
   completedTier?: HabitDifficultyTier;
+  /** Times done so far, for habits done several times a day */
+  steps?: number;
+  /** The part of `steps` that came from Deen, Fitness, Focus or Diet */
+  autoSteps?: number;
+  /** Namaz on an Excused day: left out of the day's score */
+  excused?: boolean;
 }
 
 export interface DailyProgressEntry {
@@ -530,7 +540,6 @@ export interface UserProfile {
   uid: string;
   firstName: string;
   email: string;
-  password?: string;
   createdAt: any;
   updatedAt: any;
   isDeleted: boolean;
@@ -538,12 +547,4 @@ export interface UserProfile {
   deletedAt?: any;
   reactivationRequested?: boolean;
   reactivationRequestedAt?: any;
-}
-
-export interface PasswordResetEntry {
-  email: string;
-  otp: string;
-  expiresAt: number;
-  used: boolean;
-  createdAt: any;
 }

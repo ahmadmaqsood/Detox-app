@@ -182,6 +182,30 @@ function CustomDrawerContent(props: DrawerContentComponentProps) {
       matchPaths: ["/urgeHistory"],
     },
     {
+      key: "relapseLog",
+      label: "Log a slip",
+      subtitle: "Be honest, then start again",
+      route: "/relapseLog",
+      icon: "create-outline",
+      iconBg: "#EEF0F7",
+      iconColor: SPIRITUAL_COLORS.lightInk,
+      matchPaths: ["/relapseLog"],
+    },
+    ...(modules.challenges
+      ? [
+        {
+          key: "challengeHistory",
+          label: "Challenge history",
+          subtitle: "Milestones you finished",
+          route: "/(drawer)/(tabs)/history",
+          icon: "trophy-outline" as keyof typeof Ionicons.glyphMap,
+          iconBg: SPIRITUAL_COLORS.goldTint,
+          iconColor: SPIRITUAL_COLORS.goldIcon,
+          matchPaths: ["/history"],
+        },
+      ]
+      : []),
+    {
       key: "achievements",
       label: "Badges",
       subtitle: `${summary.badgesUnlocked} of ${summary.badgesTotal} unlocked`,

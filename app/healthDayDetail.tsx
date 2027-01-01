@@ -1,9 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AccessibilityInfo,
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +14,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
+import { DietDayCard } from "@/components/health/diet/DietDayCard";
 import { todayISO } from "@/lib/dateUtils";
 import {
   isCaloriesOnTarget,
@@ -20,11 +22,23 @@ import {
   isStepsOnTarget,
   isWaterOnTarget,
 } from "@/lib/health/calculations";
-import { getDaySnapshot, getDayTimeline } from "@/lib/health/healthStorage";
+import { rebuildHealthNotifications } from "@/lib/health/healthNotifications";
+import {
+  deleteMealRecord,
+  deleteSleepLog,
+  deleteWaterLog,
+  deleteWeightLog,
+  deleteWorkout,
+  getDaySnapshot,
+  getDayTimeline,
+  getDietDays,
+} from "@/lib/health/healthStorage";
+import { useLiveSync } from "@/lib/liveSync";
 import type {
   DailyHealthSnapshot,
   DailyTargets,
   DayTimelineItem,
+  DietDay,
 } from "@/lib/health/types";
 
 type FilterKey = "food" | "water" | "move" | "sleep";
@@ -32,7 +46,7 @@ type FilterKey = "food" | "water" | "move" | "sleep";
 const FILTER_CHIPS: Array<{ key: FilterKey; label: string }> = [
   { key: "food", label: "Food" },
   { key: "water", label: "Water" },
-  { key: "move", label: "Gym" },
+  { key: "move", label: "Fitness" },
   { key: "sleep", label: "Sleep" },
 ];
 
@@ -44,6 +58,14 @@ const TONES: Record<
   water: { bg: "#dcebfd", ink: "#1d5fae", icon: "water-outline" },
   move: { bg: "#dff5ec", ink: "#066b4c", icon: "barbell-outline" },
   sleep: { bg: "#e5e1fa", ink: "#3a2f8f", icon: "moon-outline" },
+};
+
+const REMOVE: Partial<Record<DayTimelineItem["type"], (id: string) => Promise<unknown>>> = {
+  meal: deleteMealRecord,
+  water: deleteWaterLog,
+  workout: deleteWorkout,
+  sleep: deleteSleepLog,
+  weight: deleteWeightLog,
 };
 
 function itemCategory(tp: DayTimelineItem["type"]): FilterKey {
@@ -113,23 +135,49 @@ export default function HealthDayDetailScreen() {
     move: true,
     sleep: true,
   });
+  const [diet, setDiet] = useState<DietDay | null>(null);
   const [k, setK] = useState(1);
+
+  const load = useCallback(async () => {
+    const [timeline, info, dietDays] = await Promise.all([
+      getDayTimeline(date),
+      getDaySnapshot(date),
+      getDietDays(),
+    ]);
+    setItems(timeline);
+    setSnap(info.snapshot);
+    setTargets(info.targets);
+    setDiet(dietDays.find((d) => d.localDate === date) ?? null);
+    setGoals(info.goals);
+  }, [date]);
+
+  useLiveSync("health", load);
+
+  const askRemove = (item: DayTimelineItem) => {
+    const remove = REMOVE[item.type];
+    if (!remove || !item.recordId) return;
+    const id = item.recordId;
+    Alert.alert(
+      item.title,
+      item.type === "sleep" ? "Remove this night from your records?" : "Remove this from your records?",
+      [
+        { text: "Keep it", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () =>
+            void remove(id).then(() => {
+              void rebuildHealthNotifications();
+              return load();
+            }),
+        },
+      ],
+    );
+  };
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([getDayTimeline(date), getDaySnapshot(date)]).then(
-      ([timeline, info]) => {
-        if (cancelled) return;
-        setItems(timeline);
-        setSnap(info.snapshot);
-        setTargets(info.targets);
-        setGoals({
-          waterGoalMl: info.goals.waterGoalMl,
-          stepsGoal: info.goals.stepsGoal,
-          sleepGoalMin: info.goals.sleepGoalMin,
-        });
-      },
-    );
+    void load();
 
     let raf = 0;
     void AccessibilityInfo.isReduceMotionEnabled()
@@ -154,7 +202,7 @@ export default function HealthDayDetailScreen() {
       cancelled = true;
       cancelAnimationFrame(raf);
     };
-  }, [date]);
+  }, [load]);
 
   const filtered = useMemo(
     () => items.filter((it) => enabled[itemCategory(it.type)]),
@@ -287,6 +335,8 @@ export default function HealthDayDetailScreen() {
           </View>
         </View>
 
+        {diet && <DietDayCard day={diet} title="Food against your target" />}
+
         {/* 4 Dark-Pill Filter Chips */}
         <View style={styles.filterRow}>
           {FILTER_CHIPS.map((chip) => {
@@ -325,9 +375,19 @@ export default function HealthDayDetailScreen() {
                 const cat = itemCategory(it.type);
                 const tone = TONES[cat];
                 const iconName =
-                  it.type === "steps" ? "walk-outline" : tone.icon;
+                  it.type === "steps"
+                    ? "walk-outline"
+                    : it.type === "weight"
+                      ? "scale-outline"
+                      : tone.icon;
                 return (
-                  <View key={it.id} style={styles.eventRow}>
+                  <Pressable
+                    key={it.id}
+                    style={styles.eventRow}
+                    disabled={!it.recordId}
+                    onPress={() => askRemove(it)}
+                    accessibilityHint={it.recordId ? "Lets you remove it" : undefined}
+                  >
                     <Text style={styles.timeText}>
                       {formatTime12(it.hour, it.minute)}
                     </Text>
@@ -348,7 +408,7 @@ export default function HealthDayDetailScreen() {
                     {!!it.metricLabel && (
                       <Text style={styles.eventVal}>{it.metricLabel}</Text>
                     )}
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>

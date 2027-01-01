@@ -14,6 +14,7 @@ import {
 } from "@/lib/firestoreDatabase";
 import type { DailyProgressEntry, Habit, RoutineExperiment } from "@/lib/types";
 import { useAppTheme } from "@/theme";
+import { limeOn } from "@/theme/colors";
 import { radius, spacing } from "@/theme/spacing";
 import * as Haptics from "expo-haptics";
 import React, { useMemo, useState } from "react";
@@ -43,7 +44,7 @@ export function RoutineExperimentCard({
     return getTodayExperimentVariant(experiment);
   }, [experiment]);
 
-  const neonLime = "#D4FE33";
+  const neonLime = limeOn(t.background);
   const skyBlue = "#60A5FA";
   const isActive = experiment.status === "active";
 

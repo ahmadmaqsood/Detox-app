@@ -11,7 +11,7 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useRouter } from "expo-router";
 import React, { useCallback, useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
@@ -20,16 +20,16 @@ import {
   SpiritualLoadingView,
   SpiritualScreenHeader,
 } from "@/components/spiritual/SpiritualPrimitives";
-import { MakeupFastModal } from "@/components/spiritual/modals/MakeupFastModal";
 import { addCalendarDays, todayISO } from "@/lib/dateUtils";
 import {
-  computeRamadanTiming,
+  ramadanSeason,
   formatDayMonth,
 } from "@/lib/spiritual/prayerMath";
 import { computeRamadanFastStats } from "@/lib/spiritual/spiritualCalculations";
 import {
   cycleRamadanFastDay,
   getDeenSettings,
+  getFastingState,
   getRamadanState,
 } from "@/lib/spiritual/spiritualStorage";
 import {
@@ -38,6 +38,7 @@ import {
 } from "@/lib/spiritual/spiritualTheme";
 import type { DeenSettings, FastDayStatus, RamadanState } from "@/lib/spiritual/types";
 
+const STATUS_LABEL = ["not marked", "kept", "excused", "missed"];
 const WD_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export default function RamadanTrackerScreen() {
@@ -45,15 +46,18 @@ export default function RamadanTrackerScreen() {
   const insets = useSafeAreaInsets();
   const [settings, setSettings] = useState<DeenSettings | null>(null);
   const [ramadan, setRamadan] = useState<RamadanState | null>(null);
-  const [fidyaOpen, setFidyaOpen] = useState(false);
+  // The whole make-up list, older fasts included, as on the Fasting screen
+  const [owed, setOwed] = useState(0);
 
   const today = todayISO();
 
   const load = useCallback(async () => {
-    const [s, r] = await Promise.all([
+    const [s, r, f] = await Promise.all([
       getDeenSettings(),
       getRamadanState(today),
+      getFastingState(),
     ]);
+    setOwed(Math.max(0, f.makeupTotal - f.makeupDone));
     setSettings(s);
     setRamadan(r);
   }, [today]);
@@ -66,7 +70,7 @@ export default function RamadanTrackerScreen() {
 
   const timing = useMemo(() => {
     if (!settings || !ramadan) return null;
-    return computeRamadanTiming(
+    return ramadanSeason(
       today,
       settings.hijriOffsetDays,
       ramadan.startDateIso ?? settings.ramadanStartIso,
@@ -89,8 +93,15 @@ export default function RamadanTrackerScreen() {
 
   const handleTapDay = async (day: number) => {
     Haptics.selectionAsync().catch(() => {});
+    const date = addCalendarDays(timing.expectedStartIso, day - 1);
+    if (date > today) {
+      Alert.alert(`Day ${day} is not here yet`, `You can mark it from ${formatDayMonth(date)}.`);
+      return;
+    }
     const updated = await cycleRamadanFastDay(day);
     setRamadan(updated);
+    const f = await getFastingState();
+    setOwed(Math.max(0, f.makeupTotal - f.makeupDone));
   };
 
   return (
@@ -146,7 +157,7 @@ export default function RamadanTrackerScreen() {
                   key={day}
                   onPress={() => void handleTapDay(day)}
                   accessibilityRole="button"
-                  accessibilityLabel={`Ramadan day ${day}`}
+                  accessibilityLabel={`Ramadan day ${day}, ${STATUS_LABEL[status]}`}
                   style={[
                     styles.dayCell,
                     status === 0 && styles.dayFuture,
@@ -195,12 +206,19 @@ export default function RamadanTrackerScreen() {
               <Text style={styles.legendText}>Missed</Text>
             </View>
           </View>
-          <Text style={styles.gridHint}>Tap a day to log or change it</Text>
+          <Text style={styles.gridHint}>Tap a day: kept, excused, missed, then clear</Text>
         </SpiritualCard>
 
         {/* Make-up & Post-Ramadan Card */}
         <SpiritualCard style={styles.linksCard}>
-          <View style={styles.linkRow}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push("/deenRamadan" as any);
+            }}
+            accessibilityRole="button"
+            style={styles.linkRow}
+          >
             <IconTile
               icon="refresh"
               bg={SPIRITUAL_COLORS.violetTint}
@@ -208,24 +226,29 @@ export default function RamadanTrackerScreen() {
             />
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>
-                {stats.makeupNeeded === 0
+                {owed === 0
                   ? "No fasts to make up yet"
-                  : `${stats.makeupNeeded} fast${stats.makeupNeeded === 1 ? "" : "s"} to make up after Eid`}
+                  : `${owed} fast${owed === 1 ? "" : "s"} to make up`}
               </Text>
               <Text style={styles.rowSub}>
-                {stats.makeupNeeded === 0
+                {owed === 0
                   ? "Excused or missed days appear here automatically"
-                  : "Added to your list, with a plan"}
+                  : "See your make-up list"}
               </Text>
             </View>
-          </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={SPIRITUAL_COLORS.lightMuted}
+            />
+          </Pressable>
 
           <View style={styles.divider} />
 
           <Pressable
             onPress={() => {
               Haptics.selectionAsync().catch(() => {});
-              setFidyaOpen(true);
+              router.push("/ramadanFidya" as any);
             }}
             style={styles.linkRow}
           >
@@ -280,15 +303,6 @@ export default function RamadanTrackerScreen() {
           </Text>
         </View>
       </ScrollView>
-
-      <MakeupFastModal
-        visible={fidyaOpen}
-        mode="fidya"
-        currentTotal={0}
-        currentDone={0}
-        onSaveMakeup={() => {}}
-        onClose={() => setFidyaOpen(false)}
-      />
     </View>
   );
 }

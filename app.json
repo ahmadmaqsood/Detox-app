@@ -13,7 +13,7 @@
     "android": {
       "permissions": [
         "android.permission.PACKAGE_USAGE_STATS",
-        "android.permission.PACKAGE_USAGE_STATS"
+        "android.permission.SCHEDULE_EXACT_ALARM"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
@@ -22,7 +22,11 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.ahmadmaqsoodsorganization.detoxapp"
+      "package": "com.ahmadmaqsoodsorganization.detoxapp",
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -54,7 +58,42 @@
         {
           "icon": "./assets/images/icon.png",
           "color": "#4ADE80",
-          "sounds": []
+          "sounds": [
+            "./assets/sounds/fasting_siren.wav"
+          ]
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Unlock the app with Face ID."
+        }
+      ],
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "Used to count your steps for your daily goal."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Used to switch between your places and to find your prayer times."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Used to read a meal from a photo you pick.",
+          "cameraPermission": "Used to take a photo of your meal and read it.",
+          "microphonePermission": false
         }
       ]
     ],

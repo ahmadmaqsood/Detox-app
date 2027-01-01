@@ -7,6 +7,7 @@
  * - "+ Add a place" pill button with creation modal
  */
 
+import { rememberPlaceSpot, requestPlaceLocation } from "@/lib/placeAutoSwitch";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -111,6 +112,14 @@ export default function PlacesScreen() {
       color: SPIRITUAL_COLORS.blueIcon,
     },
     {
+      id: "office",
+      label: "Office",
+      subtitle: `${countForMode("office")} habits`,
+      icon: "briefcase-outline",
+      bg: SPIRITUAL_COLORS.violetTint,
+      color: SPIRITUAL_COLORS.violet,
+    },
+    {
       id: "travel",
       label: "Travel",
       subtitle: `${countForMode("travel")} habits, prayers shortened`,
@@ -124,7 +133,9 @@ export default function PlacesScreen() {
     Haptics.selectionAsync().catch(() => {});
     const updated = await updatePlacesPrefs({ activePlaceId: placeId });
     setPrefs(updated);
-    await setMode(mappedMode);
+    // Not awaited: offline it only settles once the internet is back
+    void setMode(mappedMode);
+    if (updated.autoSwitchEnabled) await rememberPlaceSpot(placeId);
   };
 
   const handleAddPlace = async () => {
@@ -168,7 +179,7 @@ export default function PlacesScreen() {
           Each place has its own habits and streak. Where are you most days?
         </Text>
 
-        {/* Places Radio Card (Home, Hostel, Travel + custom places — Office removed) */}
+        {/* Places Radio Card (Home, Hostel, Office, Travel + custom places) */}
         <SpiritualCard style={styles.listCard}>
           {builtInPlaces.map((place, idx) => {
             const selected = prefs.activePlaceId === place.id;
@@ -248,6 +259,22 @@ export default function PlacesScreen() {
           <SpiritualToggle
             value={prefs.autoSwitchEnabled}
             onValueChange={async (val) => {
+              if (val) {
+                if (!(await requestPlaceLocation())) {
+                  Alert.alert(
+                    "Location is off",
+                    "Allow location for this app in your phone's settings to switch places automatically.",
+                  );
+                  return;
+                }
+                const remembered = await rememberPlaceSpot(prefs.activePlaceId);
+                Alert.alert(
+                  remembered ? "Spot remembered" : "Switching is on",
+                  remembered
+                    ? "Pick each of your other places once while you are there. After that, opening the app nearby selects it."
+                    : "Pick each of your places once while you are there. After that, opening the app nearby selects it.",
+                );
+              }
               const updated = await updatePlacesPrefs({ autoSwitchEnabled: val });
               setPrefs(updated);
             }}

@@ -177,7 +177,7 @@ export function buildOfflineReportFallbackReply(
   bundle: HealthReportReferenceBundle,
 ): string {
   if (bundle.insights.length === 0) {
-    return `You're offline, so here is your live report summary:\n1. **Keep logging daily** — insights unlock once comparison groups reach 3+ days.\n2. **Stay consistent** — focus on your daily calorie, water, steps, and 7h sleep goals.\n> Reconnect to ask follow-up questions with Qwen AI.`;
+    return `You're offline, so here is your live report summary:\n1. **Keep logging daily** — patterns show after a few days.\n2. **Stay consistent** — focus on your daily calorie, water, steps, and 7h sleep goals.\n> Reconnect to ask more questions.`;
   }
   const top = bundle.insights[0];
   const second = bundle.insights[1];

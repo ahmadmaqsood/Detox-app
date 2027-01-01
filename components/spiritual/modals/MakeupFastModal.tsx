@@ -1,5 +1,5 @@
 /**
- * Modal for configuring Make-up Fasts count or reading Fidya guidance.
+ * Modal for configuring Make-up Fasts count.
  */
 
 import { Ionicons } from "@expo/vector-icons";
@@ -12,14 +12,12 @@ import { SPIRITUAL_COLORS } from "@/lib/spiritual/spiritualTheme";
 
 export function MakeupFastModal({
   visible,
-  mode,
   currentTotal,
   currentDone,
   onSaveMakeup,
   onClose,
 }: {
   visible: boolean;
-  mode: "makeup" | "fidya";
   currentTotal: number;
   currentDone: number;
   onSaveMakeup: (total: number, done: number) => void;
@@ -39,15 +37,18 @@ export function MakeupFastModal({
         <View style={styles.sheet}>
           <View style={styles.handle} />
           <View style={styles.head}>
-            <Text style={styles.title}>
-              {mode === "makeup" ? "Fasts to make up" : "About fidya"}
-            </Text>
-            <Pressable onPress={onClose} hitSlop={12} style={styles.closeBtn}>
+            <Text style={styles.title}>Fasts to make up</Text>
+            <Pressable
+              onPress={onClose}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              style={styles.closeBtn}
+            >
               <Ionicons name="close" size={20} color={SPIRITUAL_COLORS.lightInk} />
             </Pressable>
           </View>
 
-          {mode === "makeup" ? (
             <View style={{ gap: 16 }}>
               <Text style={styles.body}>
                 Set how many past fasts you want to make up. Tap slots on the Fasting screen as you finish each one.
@@ -60,6 +61,8 @@ export function MakeupFastModal({
                 </View>
                 <View style={styles.steppers}>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="One fast owed less"
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
                       const next = Math.max(0, total - 1);
@@ -72,9 +75,11 @@ export function MakeupFastModal({
                   </Pressable>
                   <Text style={styles.stepVal}>{total}</Text>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="One fast owed more"
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
-                      setTotal(Math.min(30, total + 1));
+                      setTotal(Math.min(60, total + 1));
                     }}
                     style={[styles.stepBtn, styles.stepBtnDark]}
                   >
@@ -90,6 +95,8 @@ export function MakeupFastModal({
                 </View>
                 <View style={styles.steppers}>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="One completed less"
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
                       setDone(Math.max(0, done - 1));
@@ -100,6 +107,8 @@ export function MakeupFastModal({
                   </Pressable>
                   <Text style={styles.stepVal}>{done}</Text>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="One completed more"
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
                       setDone(Math.min(total, done + 1));
@@ -120,20 +129,6 @@ export function MakeupFastModal({
                 }}
               />
             </View>
-          ) : (
-            <View style={{ gap: 14 }}>
-              <View style={styles.infoBox}>
-                <Text style={styles.infoTitle}>When fidya applies</Text>
-                <Text style={styles.body}>
-                  If someone cannot fast due to a long-term illness with no expectation of recovery, or frailty of old age, they feed one person in need for each missed day (roughly equal to one fitrana per day).
-                </Text>
-              </View>
-              <Text style={styles.body}>
-                If the illness, travel, or excuse is temporary, the missed days are made up by fasting later once you are able. Always confirm personal medical or fiqh edge cases with a doctor and a scholar you trust.
-              </Text>
-              <SpiritualButton label="Got it" variant="violet" onPress={onClose} />
-            </View>
-          )}
         </View>
       </View>
     </Modal>
@@ -225,17 +220,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "800",
     color: SPIRITUAL_COLORS.lightInk,
-  },
-  infoBox: {
-    backgroundColor: SPIRITUAL_COLORS.goldTint,
-    borderRadius: 18,
-    padding: 16,
-    gap: 6,
-  },
-  infoTitle: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: SPIRITUAL_COLORS.goldText,
   },
 });
 

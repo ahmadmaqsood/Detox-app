@@ -2,9 +2,11 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
+import { todayISO } from "@/lib/dateUtils";
 import { sumSlotItems } from "@/lib/health/calculations";
 import { resolveDishVisual } from "@/lib/health/dishVisualResolver";
 import { HEALTH_COLORS, HEALTH_RADIUS } from "@/lib/health/healthTheme";
+import { isMealOfSlot, isSlotOnDay } from "@/lib/health/plannedMeal";
 import type {
   DailyTargets,
   MealRecord,
@@ -15,6 +17,7 @@ import { CoachFigure } from "../figures/CoachFigure";
 import { DishFigure } from "../figures/DishFigure";
 import { HydrateFigure } from "../figures/HydrateFigure";
 import { MacroBar, ProgressRing } from "../HealthPrimitives";
+import { DietDayCard } from "./DietDayCard";
 
 export function DietDashboardView({
   targets,
@@ -31,7 +34,7 @@ export function DietDashboardView({
   onOpenTrends,
   onOpenCoachReport,
   onOpenReminders,
-  onDeleteMeal,
+  onOpenMeal,
   onOpenSetup,
 }: {
   targets: DailyTargets;
@@ -41,14 +44,14 @@ export function DietDashboardView({
   waterGoalMl: number;
   coachTip: string;
   onLogSlot: (slot: MealSlot) => void;
-  onOpenAddMeal: () => void;
+  onOpenAddMeal: (insteadOf?: MealSlot) => void;
   onOpenPlan: () => void;
   onOpenWater: () => void;
   onQuickWater: (ml: number) => void;
   onOpenTrends: () => void;
   onOpenCoachReport: () => void;
   onOpenReminders: () => void;
-  onDeleteMeal: (id: string) => void;
+  onOpenMeal: (meal: MealRecord, slot?: MealSlot) => void;
   onOpenSetup: () => void;
 }) {
   const eatenMeals = meals.filter((m) => m.status === "eaten");
@@ -60,19 +63,27 @@ export function DietDashboardView({
   const isOver = leftKcal < 0;
   const waterMl = waterLogs.reduce((s, w) => s + w.ml, 0);
 
-  const foodSlots = mealSlots.filter((s) => !s.isGymMarker);
+  const foodSlots = mealSlots.filter((s) => !s.isGymMarker && isSlotOnDay(s, todayISO()));
+  // An eaten meal counts before a skipped one
+  const mealOf = (slot: MealSlot) =>
+    eatenMeals.find((m) => isMealOfSlot(m, slot)) ?? meals.find((m) => isMealOfSlot(m, slot));
   const matchedMealIds = new Set<string>();
   for (const slot of foodSlots) {
-    const found = meals.find((m) => m.slotId === slot.id || m.slotName === slot.name);
+    const found = mealOf(slot);
     if (found) matchedMealIds.add(found.id);
   }
   const extraMeals = meals.filter((m) => m.status === "eaten" && !matchedMealIds.has(m.id));
-  const doneCount = matchedMealIds.size + extraMeals.length;
+  const doneCount = eatenMeals.length;
   const totalRowCount = foodSlots.length + extraMeals.length;
-  const nextSlot =
-    foodSlots.find(
-      (slot) => !meals.some((m) => m.slotId === slot.id || m.slotName === slot.name),
-    ) ?? null;
+  // The meal around now comes before one from this morning
+  const open = foodSlots.filter((slot) => !mealOf(slot));
+  const recent = new Date(Date.now() - 2 * 3600_000);
+  const from =
+    recent.getDate() === new Date().getDate()
+      ? `${String(recent.getHours()).padStart(2, "0")}:${String(recent.getMinutes()).padStart(2, "0")}`
+      : "00:00";
+  const nextSlot = open.find((slot) => slot.localTime >= from) ?? open[open.length - 1] ?? null;
+  const nextIsLate = nextSlot !== null && nextSlot.localTime < from;
 
   return (
     <ScrollView
@@ -80,12 +91,19 @@ export function DietDashboardView({
       showsVerticalScrollIndicator={false}
     >
       {/* Hero Indigo Calories Card */}
-      <Pressable onPress={onOpenSetup} style={styles.heroCard}>
+      <Pressable
+        onPress={onOpenSetup}
+        style={styles.heroCard}
+        accessibilityHint="Changes your targets"
+      >
         <View style={styles.heroTop}>
           <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.heroEyebrow}>
-              {isOver ? "Over target" : "Calories left"}
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Text style={styles.heroEyebrow}>
+                {isOver ? "Over target" : "Calories left"}
+              </Text>
+              <Ionicons name="create-outline" size={15} color="rgba(255,255,255,0.8)" />
+            </View>
             <Text style={styles.heroKcal}>
               {Math.abs(leftKcal).toLocaleString()}
             </Text>
@@ -114,12 +132,38 @@ export function DietDashboardView({
         </View>
       </Pressable>
 
+      {/* The day's calories are complete: how much over or short, also kept in History */}
+      {targets.kcal > 0 && eatenKcal >= targets.kcal * 0.95 && (
+        <Pressable onPress={onOpenTrends} accessibilityHint="Opens your diet history">
+          <DietDayCard
+            title={
+              eatenKcal > targets.kcal * 1.05
+                ? "You went over today's calories"
+                : "Today's calories are complete"
+            }
+            day={{
+              localDate: todayISO(),
+              meals: eatenMeals.length,
+              kcal: eatenKcal,
+              proteinG: Math.round(proteinG),
+              carbsG: Math.round(carbsG),
+              fatG: Math.round(fatG),
+              targetKcal: targets.kcal,
+              targetProteinG: targets.proteinG,
+              targetCarbsG: targets.carbsG,
+              targetFatG: targets.fatG,
+              updatedAt: "",
+            }}
+          />
+        </Pressable>
+      )}
+
       {/* Dark #1D1D42 Up Next Planned Meal Card */}
       {nextSlot && (
         <View style={styles.upNextCard}>
           <View style={styles.upNextTop}>
             <View style={{ flex: 1, gap: 3 }}>
-              <Text style={styles.upNextEyebrow}>Up next, {nextSlot.localTime}</Text>
+              <Text style={styles.upNextEyebrow}>{nextIsLate ? "Not logged yet" : "Up next"}, {nextSlot.localTime}</Text>
               <Text style={styles.upNextTitle}>
                 {nextSlot.items.map((i) => i.name).slice(0, 2).join(" and ") || nextSlot.name}
               </Text>
@@ -147,7 +191,7 @@ export function DietDashboardView({
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                onOpenAddMeal();
+                onOpenAddMeal(nextSlot);
               }}
               style={styles.otherBtn}
             >
@@ -167,7 +211,7 @@ export function DietDashboardView({
 
       <View style={styles.listCard}>
         {foodSlots.length === 0 && extraMeals.length === 0 ? (
-          <Pressable onPress={onOpenAddMeal} style={styles.emptyMealsBox}>
+          <Pressable onPress={() => onOpenAddMeal()} style={styles.emptyMealsBox}>
             <DishFigure kind="plate" size={56} withTile animated />
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={styles.slotName}>Log your first meal</Text>
@@ -180,7 +224,8 @@ export function DietDashboardView({
         ) : (
           <>
             {foodSlots.map((slot, idx) => {
-              const logged = meals.find((m) => m.slotId === slot.id || m.slotName === slot.name);
+              const logged = mealOf(slot);
+              const skipped = logged?.status === "skipped";
               const kcal = logged ? logged.kcal : sumSlotItems(slot.items).kcal;
               const visual = logged
                 ? logged.dishVisual ?? resolveDishVisual(logged.title, logged.items)
@@ -192,7 +237,7 @@ export function DietDashboardView({
               return (
                 <Pressable
                   key={slot.id}
-                  onPress={() => (logged ? undefined : onLogSlot(slot))}
+                  onPress={() => (logged ? onOpenMeal(logged, slot) : onLogSlot(slot))}
                   style={[styles.slotRow, !isLast && styles.slotBorder]}
                 >
                   <DishFigure kind={visual} size={48} withTile animated={Boolean(logged)} />
@@ -204,9 +249,9 @@ export function DietDashboardView({
                       {slot.name}, {slot.localTime}
                     </Text>
                   </View>
-                  <Text style={styles.slotKcal}>{kcal} kcal</Text>
-                  <View style={[styles.checkCircle, logged && styles.checkCircleDone]}>
-                    {logged && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
+                  <Text style={styles.slotKcal}>{skipped ? "Skipped" : `${kcal} kcal`}</Text>
+                  <View style={[styles.checkCircle, logged && !skipped && styles.checkCircleDone]}>
+                    {logged && !skipped && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
                   </View>
                 </Pressable>
               );
@@ -221,7 +266,7 @@ export function DietDashboardView({
               return (
                 <Pressable
                   key={m.id}
-                  onLongPress={() => onDeleteMeal(m.id)}
+                  onPress={() => onOpenMeal(m)}
                   style={[styles.slotRow, idx < extraMeals.length - 1 && styles.slotBorder]}
                 >
                   <DishFigure kind={visual} size={48} withTile animated />
